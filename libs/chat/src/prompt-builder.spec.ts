@@ -152,6 +152,24 @@ describe('user corrections in the prompt', () => {
     expect(user).toContain('file5.txt (text) (text corrected by the user)');
   });
 
+  it('marks excerpts from a file the user sent', () => {
+    const p = buildPrompt(base({ hits: [song(0, { focus: true }), hit(5)] }));
+    const user = p.messages.at(-1)!.content;
+    expect(user).toContain(
+      '[1] band.mp3 (audio @ 0:00–0:30) (the file the user is asking about)',
+    );
+    expect(user).toContain('[2] file5.txt (text)\n');
+    expect(user).toContain(
+      'The question is about this file the user sent: band.mp3. Answer from its excerpts',
+    );
+    expect(user.endsWith('Question: What is up?')).toBe(true);
+  });
+
+  it('names no file when nothing is in scope', () => {
+    const p = buildPrompt(base({ hits: [hit(1)] }));
+    expect(p.messages.at(-1)!.content).not.toContain('The question is about');
+  });
+
   it('adds nothing for blank notes or unedited chunks', () => {
     const p = buildPrompt(base({ hits: [song(0, { note: '  ' })] }));
     const user = p.messages.at(-1)!.content;

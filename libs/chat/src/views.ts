@@ -25,6 +25,8 @@ export interface RetrievalView {
     hasFrame: boolean;
     /** Citation number when the chunk went into the prompt. */
     n: number | null;
+    /** From a file the user sent or pointed at (no similarity cutoff). */
+    focus: boolean;
     reason: 'used' | 'below-threshold' | 'over-budget';
   }>;
   estimatedPromptTokens: number;

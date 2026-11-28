@@ -17,6 +17,8 @@ export interface ContextHit {
   note?: string;
   /** The user corrected this chunk's text. */
   edited?: boolean;
+  /** From a file the user sent or pointed at; it skipped the similarity cutoff. */
+  focus?: boolean;
 }
 
 export interface HistoryTurn {
@@ -81,7 +83,8 @@ function hitHeader(hit: ContextHit, n: number, showNote = false): string {
       ? ' (text corrected by the user)'
       : ' (transcript corrected by the user)'
     : '';
-  const header = `[${n}] ${hit.filename} (${hit.modality}${when})${corrected}`;
+  const sent = hit.focus ? ' (the file the user is asking about)' : '';
+  const header = `[${n}] ${hit.filename} (${hit.modality}${when})${sent}${corrected}`;
   const note = showNote && hit.note?.trim() ? hit.note.trim() : '';
   return note
     ? `${header}\nNote from the user about this file: ${note}`
@@ -105,8 +108,24 @@ function userMessage(question: string, hits: NumberedHit[]): string {
 ${NO_CONTEXT_NOTE}`;
   return (
     `Excerpts from the user's files that may be relevant (cite them as [n]):\n\n` +
-    `${contextBlock(hits)}\n\n---\nQuestion: ${question}`
+    `${contextBlock(hits)}\n\n---\n${focusLine(hits)}Question: ${question}`
   );
+}
+
+/**
+ * Names the file(s) the user is asking about, so a small model reads "this
+ * file" correctly and does not mix in other files' excerpts.
+ */
+function focusLine(hits: NumberedHit[]): string {
+  const names = [
+    ...new Set(hits.filter((h) => h.focus).map((h) => h.filename)),
+  ];
+  if (names.length === 0) return '';
+  const which =
+    names.length === 1
+      ? `this file the user sent: ${names[0]}`
+      : `these files the user sent: ${names.join(', ')}`;
+  return `The question is about ${which}. Answer from its excerpts; use other excerpts only if they clearly help.\n`;
 }
 
 /**

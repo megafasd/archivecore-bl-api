@@ -141,6 +141,8 @@ message SearchRequest {
   string query_text = 2;
   string conversation_id = 3;  // conversation attachments are searched only for this id
   int32 top_k = 4;
+  // When set, search only these documents (still within the scope above), e.g. a file the user pointed at.
+  repeated string document_ids = 5;
 }
 
 message SearchHit {

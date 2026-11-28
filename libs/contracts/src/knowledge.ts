@@ -136,6 +136,8 @@ export interface SearchRequest {
   /** conversation attachments are searched only for this id */
   conversationId: string;
   topK: number;
+  /** When set, search only these documents (still within the scope above), e.g. a file the user pointed at. */
+  documentIds: string[];
 }
 
 export interface SearchHit {

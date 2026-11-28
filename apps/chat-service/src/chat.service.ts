@@ -3,7 +3,13 @@ import { readFile } from 'node:fs/promises';
 import { OllamaService } from '@app/ai';
 import {
   buildPrompt,
+  Condensed,
+  FOCUS_TOP_K,
+  mergeWithFocus,
   MessageAttachment,
+  parseCondensed,
+  recentSentFiles,
+  SentFile,
   Citation,
   ContextHit,
   DoneView,
@@ -38,13 +44,17 @@ Some questions arrive with numbered excerpts retrieved from the user's uploaded 
 - Those transcripts are automatic and can contain mishearings, especially in songs and noisy audio. A "Transcript: low confidence" line marks passages that are more likely wrong.
 - When the user corrects a transcript or states a fact about a file (artist, title, speaker, what a line says), accept it and reason from it even if an excerpt disagrees; say the transcript appears to have misheard it. Never insist on the excerpt over the user.
 - A "Note from the user" under an excerpt header is authoritative for that file, and so is an excerpt marked as corrected by the user.
+- When the message names the file the question is about, "this file", "the song" and so on mean that file: answer from its excerpts.
 - Never carry details from one file over to another. State facts about a file only if they come from its excerpts, its note, or the user's messages.
 - Attached images are keyframes of the video excerpts, in excerpt order; read them for details the text may miss.
 - Delivery: and Tone: lines are rough automatic hints about how a passage was said and the feeling its words express. Mention them for questions about manner or mood, but do not build interpretations on them.
 Answer in Markdown, concisely.`;
 
 const CONDENSE_PROMPT = `Rewrite the user's latest message as one standalone search query that can be understood without the conversation.
-Resolve pronouns and references using the conversation. Keep names, numbers and key terms. Output only the query.`;
+Resolve pronouns and references using the conversation. Keep names, numbers and key terms.
+Also say which of the files the user recently sent the latest message is about, or "none".
+Choose a file only when the message refers to it ("this file", "the song", "it", or its content), not just because it was sent earlier.
+Reply as JSON: {"query": "...", "file": "<file name>" or "none"}.`;
 
 @Injectable()
 export class ChatService {
@@ -101,25 +111,56 @@ export class ChatService {
     }));
 
     // 1. A follow-up like "and what about the second one?" is useless as a search query.
-    const query = history.length ? await this.condense(history, text) : text;
+    //    The same call says which recently sent file, if any, the message is about.
+    const sentFiles = recentSentFiles(past.map(toMessageView));
+    const condensed = history.length
+      ? await this.condense(history, text, sentFiles)
+      : { query: text, fileId: null };
+    const query = condensed.query;
 
-    // 2-3. Embed the query and run hybrid search over the library and this chat's attachments.
+    // Files the user points at: sent with this message, or named by the follow-up.
+    const focusFileIds = [
+      ...new Set([
+        ...attachments.map((a) => a.documentId),
+        ...(condensed.fileId ? [condensed.fileId] : []),
+      ]),
+    ];
+
+    // 2-3. Embed the query and run hybrid search over the library and this chat's attachments,
+    //      plus a search limited to the files the user points at.
     const embedding = await this.ollama.embedQuery(query);
-    const { hits } = await this.knowledge.chunks.search({
-      embedding,
-      queryText: query,
-      conversationId,
-      topK: this.config.topK,
-    });
+    const [{ hits }, focus] = await Promise.all([
+      this.knowledge.chunks.search({
+        embedding,
+        queryText: query,
+        conversationId,
+        topK: this.config.topK,
+        documentIds: [],
+      }),
+      focusFileIds.length
+        ? this.knowledge.chunks.search({
+            embedding,
+            queryText: query,
+            conversationId,
+            topK: FOCUS_TOP_K,
+            documentIds: focusFileIds,
+          })
+        : Promise.resolve({ hits: [] as SearchHit[] }),
+    ]);
 
-    // 4. Only use uploads when they are actually relevant.
-    const relevant = hits.filter(
-      (h) => h.similarity >= this.config.minSimilarity,
-    );
+    // 4. Only use uploads when they are relevant: chunks of a file the user points at
+    //    always qualify (similarity cannot tell "summarize this file" from an
+    //    unrelated question); everything else must clear the similarity cutoff.
+    const merged = mergeWithFocus(hits, focus.hits, this.config.minSimilarity);
     const prompt = buildPrompt({
       system: SYSTEM_PROMPT,
       history,
-      hits: await this.withKeyframes(relevant.map(toContextHit)),
+      hits: await this.withKeyframes(
+        merged.relevant.map((h) => ({
+          ...toContextHit(h),
+          focus: merged.focusIds.has(h.chunk!.id),
+        })),
+      ),
       question: text,
       budgetTokens: this.config.numCtx - this.config.answerReserveTokens,
       tokensPerImage: this.config.imageTokens,
@@ -128,7 +169,13 @@ export class ChatService {
 
     yield {
       event: 'retrieval',
-      data: this.retrievalView(query, hits, prompt.used, prompt),
+      data: this.retrievalView(
+        query,
+        merged.all,
+        merged.focusIds,
+        prompt.used,
+        prompt,
+      ),
     };
 
     // 5. Stream the answer, then persist it with Ollama's real token counts.
@@ -230,7 +277,8 @@ export class ChatService {
   private async condense(
     history: HistoryTurn[],
     latest: string,
-  ): Promise<string> {
+    files: SentFile[],
+  ): Promise<Condensed> {
     const transcript = history
       .slice(-6)
       .map(
@@ -238,29 +286,46 @@ export class ChatService {
           `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.content.slice(0, 500)}`,
       )
       .join('\n');
+    const names = files.map((f) => f.filename);
+    const fileList = names.length
+      ? names.map((n) => `- ${n}`).join('\n')
+      : '(none)';
     try {
-      const query = await this.ollama.complete(
+      const reply = await this.ollama.complete(
         [
           { role: 'system', content: CONDENSE_PROMPT },
           {
             role: 'user',
-            content: `Conversation:\n${transcript}\n\nLatest message: ${latest}`,
+            content: `Conversation:\n${transcript}\n\nFiles the user recently sent:\n${fileList}\n\nLatest message: ${latest}`,
           },
         ],
-        { maxTokens: 96, temperature: 0 },
+        {
+          maxTokens: 128,
+          temperature: 0,
+          // Structured output: the file must be one of the names offered, or "none".
+          format: {
+            type: 'object',
+            properties: {
+              query: { type: 'string' },
+              file: { type: 'string', enum: [...names, 'none'] },
+            },
+            required: ['query', 'file'],
+          },
+        },
       );
-      return query.replace(/^["']|["']$/g, '') || latest;
+      return parseCondensed(reply, latest, files);
     } catch (e) {
       this.logger.warn(
         `Query condensing failed, using the raw message: ${(e as Error).message}`,
       );
-      return latest;
+      return { query: latest, fileId: null };
     }
   }
 
   private retrievalView(
     query: string,
     hits: SearchHit[],
+    focusIds: Set<string>,
     used: NumberedHit[],
     prompt: { estimatedTokens: number; historyTurns: number },
   ): RetrievalView {
@@ -288,10 +353,11 @@ export class ChatService {
           tokenCount: c.tokenCount,
           hasFrame: !!c.framePath,
           n,
+          focus: focusIds.has(c.id),
           reason:
             n !== null
               ? 'used'
-              : h.similarity < this.config.minSimilarity
+              : !focusIds.has(c.id) && h.similarity < this.config.minSimilarity
                 ? 'below-threshold'
                 : 'over-budget',
         };
