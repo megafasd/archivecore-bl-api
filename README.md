@@ -41,6 +41,10 @@ Flutter web ──HTTP/SSE──> business-layer ──gRPC──> service-layer
 **Ingestion** ([ingestion.service.ts](src/ingestion/ingestion.service.ts)): one job at a time (the GPU is shared), status persisted at every stage so the UI and a restarted process both know where a job stands.
 
 - Text (`.txt`, `.md`, `.pdf`): extract, then [recursive token-aware chunking](src/ingestion/chunker.ts) to about 400 tokens with 60 tokens of overlap, embed, store.
+- Audio: ffmpeg to 16 kHz mono, Whisper with segment timestamps, then [segments packed into windows](src/ingestion/segment-chunker.ts) of at most 400 tokens and 30 seconds.
+- Video: [scene-change keyframes](src/ingestion/video-scenes.ts) (adaptive threshold, one per 30 s at least, 40 at most), Whisper on the audio track, a vision caption per keyframe including on-screen text, then one `Speech: … / On screen: …` chunk per scene with its time range and keyframe. The keyframes of the best video hits are sent to the vision model when answering.
+
+ffmpeg ships in the Docker image; run audio and video ingestion through `../infra` compose.
 
 **Chat** ([chat.service.ts](src/chat/chat.service.ts)):
 
