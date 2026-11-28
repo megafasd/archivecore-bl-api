@@ -64,10 +64,16 @@ export function chunkSegments(
       (windowTokens + piece.tokens > opts.maxTokens || tooLong)
     ) {
       emit();
+      // Keep a tail as overlap, but only what still leaves room for this piece
+      // in both tokens and time. Without the time check, a few words that
+      // Whisper stretched over a long stretch of music stay at the front of
+      // every following window, and the windows grow past the duration cap.
       while (
         window.length > 0 &&
         (windowTokens > opts.overlapTokens ||
-          windowTokens + piece.tokens > opts.maxTokens)
+          windowTokens + piece.tokens > opts.maxTokens ||
+          (opts.maxDurationMs !== undefined &&
+            piece.endMs - window[0].startMs > opts.maxDurationMs))
       ) {
         windowTokens -= window.shift()!.tokens;
       }

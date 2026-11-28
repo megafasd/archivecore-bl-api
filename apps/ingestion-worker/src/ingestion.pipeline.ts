@@ -26,11 +26,13 @@ import { Document } from '@app/contracts/knowledge';
 import {
   chunkSegments,
   chunkText,
+  deliveryApplies,
   deliveryBaseline,
   describeDelivery,
   extractText,
   LoudnessSample,
   MIN_WORDS,
+  MIN_WORDS_PER_MINUTE,
   planScenes,
   segmentsByScene,
   TimedSegment,
@@ -175,7 +177,7 @@ export class IngestionPipeline {
       endMs: c.endMs,
       framePath: '',
     }));
-    return this.annotate(doc, drafts, speech);
+    return this.annotate(doc, drafts, speech, durationMs);
   }
 
   /** Tokens kept free in media chunks for the Delivery/Tone lines. */
@@ -194,16 +196,28 @@ export class IngestionPipeline {
     doc: Document,
     drafts: MediaDraft[],
     speech: Speech,
+    durationMs: number,
+    cutsMs: number[] = [],
   ): Promise<PreparedChunk[]> {
+    // Guard: a file with little speech (music, a mostly silent demo) gets no delivery notes.
+    let withDelivery = this.config.deliveryEnabled;
+    if (withDelivery && !deliveryApplies(speech.words, durationMs)) {
+      withDelivery = false;
+      const wpm = Math.round(speech.words.length / (durationMs / 60_000 || 1));
+      this.logger.log(
+        `${doc.filename}: ${wpm} words/min, below ${MIN_WORDS_PER_MINUTE}; no delivery notes`,
+      );
+    }
     const baseline = deliveryBaseline(speech.words, speech.loudness);
     const delivery = drafts.map((d) =>
-      this.config.deliveryEnabled && d.speech
+      withDelivery && d.speech
         ? describeDelivery(
             d.startMs,
             d.endMs,
             speech.words,
             speech.loudness,
             baseline,
+            { cutsMs },
           )
         : '',
     );
@@ -349,7 +363,7 @@ export class IngestionPipeline {
         framePath,
       }));
     });
-    return this.annotate(doc, drafts, speech);
+    return this.annotate(doc, drafts, speech, durationMs, cuts);
   }
 
   /**

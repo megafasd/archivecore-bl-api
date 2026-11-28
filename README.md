@@ -77,6 +77,7 @@ Each event is one message of the `ChatService.Answer` gRPC stream ([`proto/chat.
   - `Delivery:` from [delivery.ts](libs/ingestion/src/delivery.ts): speaking rate and pauses from Whisper's word timestamps, loudness from ffmpeg (one RMS value per second), each compared with the recording's own median. Thresholds are constants at the top of the file.
   - `Tone:` from `OllamaService.tone()`: sentiment and one emotion from the transcript text, using Ollama structured output. One short call per chunk with at least 8 words.
   - Switch either off with `DELIVERY_ENABLED=false` / `SENTIMENT_ENABLED=false`. `WHISPER_PROMPT` lists names and jargon to spell right (sent as `prompt` and `hotwords`).
+  - Guards for generic files (constants in `delivery.ts`): no Delivery line when talk is under half of a chunk's audible time (`MIN_SPEECH_COVERAGE`, `SPEECH_GAP_MS`); gaps that span a video scene cut are not pauses (`CUT_TOLERANCE_MS`); files under 60 words per minute get none (`MIN_WORDS_PER_MINUTE`). See `../infra/README.md` for what they cannot catch (several speakers, songs, Whisper hallucinating over noise).
 
 **Chat** ([chat.service.ts](apps/chat-service/src/chat.service.ts)):
 

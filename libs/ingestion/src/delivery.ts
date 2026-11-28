@@ -47,6 +47,78 @@ export const SILENCE_DB = -50;
 /** Words per group when measuring the recording's typical rate. */
 const RATE_GROUP = 10;
 
+// Guards for generic files (music, B-roll, edited video, demo silences).
+
+/**
+ * Share of a chunk's audible time that is talk below which it gets no Delivery
+ * line: the sound is mostly music, noise or B-roll, so loudness and gaps would
+ * describe the soundtrack, not a speaker. Silence does not count against a
+ * chunk (it distorts neither loudness nor rate). Sung lyrics still count as words.
+ */
+export const MIN_SPEECH_COVERAGE = 0.5;
+/**
+ * Gaps between words shorter than this count as talk (a speaker pausing);
+ * longer ones count as non-speech (music bed, B-roll, a silent demo).
+ */
+export const SPEECH_GAP_MS = 5000;
+/** Files with fewer spoken words per minute than this get no Delivery lines at all. */
+export const MIN_WORDS_PER_MINUTE = 60;
+/** A gap between words within this distance of a video cut is an edit, not a pause. */
+export const CUT_TOLERANCE_MS = 500;
+
+export interface DeliveryOptions {
+  /** Video scene cuts; gaps that span one are not reported as pauses. */
+  cutsMs?: number[];
+}
+
+/**
+ * Whether delivery notes make sense for this file at all: false when it holds
+ * too little speech (e.g. a screen recording with a few remarks, or music).
+ */
+export function deliveryApplies(
+  words: TimedWord[],
+  durationMs: number,
+): boolean {
+  if (durationMs <= 0) return false;
+  return words.length / (durationMs / 60_000) >= MIN_WORDS_PER_MINUTE;
+}
+
+/**
+ * Share of the audible part of [startMs, endMs) that is talk, 0..1.
+ *
+ * Talk is time inside words plus gaps between consecutive words shorter than
+ * SPEECH_GAP_MS. Audible time is the seconds whose loudness is above
+ * SILENCE_DB; without loudness measurements the whole window counts.
+ */
+export function speechCoverage(
+  words: TimedWord[],
+  startMs: number,
+  endMs: number,
+  loudness: LoudnessSample[] = [],
+): number {
+  if (endMs <= startMs) return 0;
+  const clip = (a: number, b: number) =>
+    Math.max(0, Math.min(b, endMs) - Math.max(a, startMs));
+  const inWindow = words.filter((w) => w.endMs > startMs && w.startMs < endMs);
+  let talk = 0;
+  inWindow.forEach((w, i) => {
+    talk += clip(w.startMs, w.endMs);
+    const next = inWindow[i + 1];
+    if (next && next.startMs - w.endMs < SPEECH_GAP_MS)
+      talk += clip(w.endMs, next.startMs);
+  });
+  const audibleMs =
+    loudness.length === 0
+      ? endMs - startMs
+      : 1000 *
+        loudness.filter(
+          (s) => s.ms >= startMs && s.ms < endMs && s.db > SILENCE_DB,
+        ).length;
+  // Quiet speech can fall under the silence floor, so talk may exceed "audible".
+  const denominator = Math.max(audibleMs, talk);
+  return denominator > 0 ? Math.min(1, talk / denominator) : 0;
+}
+
 /**
  * Parses ffmpeg `ametadata=print` output, where each measurement logs a
  * `pts_time:` line followed by its `lavfi.astats.Overall.RMS_level=` line.
@@ -95,8 +167,14 @@ export function describeDelivery(
   words: TimedWord[],
   loudness: LoudnessSample[],
   baseline: DeliveryBaseline,
+  options: DeliveryOptions = {},
 ): string {
+  // Guard: a chunk that is mostly not speech says nothing about a speaker.
+  if (speechCoverage(words, startMs, endMs, loudness) < MIN_SPEECH_COVERAGE)
+    return '';
+
   const inside = words.filter((w) => w.startMs >= startMs && w.startMs < endMs);
+  const cuts = options.cutsMs ?? [];
   const notes: string[] = [];
 
   // Rate
@@ -116,10 +194,21 @@ export function describeDelivery(
     else if (delta <= -LOUDNESS_DELTA_DB) notes.push('quieter than usual');
   }
 
-  // Pauses between words
+  // Pauses between words. Guard: a gap spanning a video cut is an edit, not a pause.
   const gaps = inside
     .slice(1)
-    .map((w, i) => ({ ms: w.startMs - inside[i].endMs, at: inside[i].endMs }));
+    .map((w, i) => ({
+      ms: w.startMs - inside[i].endMs,
+      at: inside[i].endMs,
+      until: w.startMs,
+    }))
+    .filter(
+      (g) =>
+        !cuts.some(
+          (c) =>
+            c >= g.at - CUT_TOLERANCE_MS && c <= g.until + CUT_TOLERANCE_MS,
+        ),
+    );
   const longest = gaps.reduce<{ ms: number; at: number } | null>(
     (best, g) =>
       g.ms >= LONG_PAUSE_MS && (!best || g.ms > best.ms) ? g : best,

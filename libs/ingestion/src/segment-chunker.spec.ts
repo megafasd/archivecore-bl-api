@@ -55,6 +55,25 @@ describe('chunkSegments', () => {
       expect(c.endMs - c.startMs).toBeLessThanOrEqual(30_000);
   });
 
+  it('keeps the duration cap when a short segment spans a long stretch', () => {
+    // Whisper sometimes stretches a few words over music or noise: 2 tokens, 26 s.
+    const stretched = { text: 'Welcome everyone.', startMs: 0, endMs: 26_000 };
+    const rest = Array.from({ length: 6 }, (_, i) => ({
+      text: `Sentence ${i} about the dashboard.`,
+      startMs: 26_000 + i * 4000,
+      endMs: 30_000 + i * 4000,
+    }));
+    const chunks = chunkSegments([stretched, ...rest], {
+      maxTokens: 400,
+      overlapTokens: 60,
+      maxDurationMs: 30_000,
+    });
+    for (const c of chunks)
+      expect(c.endMs - c.startMs).toBeLessThanOrEqual(30_000);
+    // The stretched segment opens only the first window, not every one.
+    expect(chunks.filter((c) => c.startMs === 0)).toHaveLength(1);
+  });
+
   it('splits one over-long segment and shares its time range', () => {
     const long = {
       text: Array.from({ length: 200 }, (_, i) => `word${i}.`).join(' '),
