@@ -33,6 +33,33 @@ export interface RetrievalView {
   historyTurns: number;
 }
 
+/**
+ * Sent when the user's message corrects a transcript or states a fact about a
+ * file: edits to confirm, never applied without the user's click.
+ */
+export interface CorrectionView {
+  /** The wording the user gave. */
+  wrong: string;
+  right: string;
+  edits: Array<{
+    chunkId: string;
+    documentId: string;
+    filename: string;
+    modality: string;
+    startMs: number;
+    endMs: number;
+    /** Exact text to replace in the chunk, and its replacement. */
+    before: string;
+    after: string;
+    /** The chunk text around the change. */
+    context: string;
+    /** How many times `before` appears in this chunk. */
+    occurrences: number;
+  }>;
+  /** A stated fact to add to a file's note. */
+  note: { documentId: string; filename: string; text: string } | null;
+}
+
 /** A file sent with a user message (messages.attachments). */
 export interface MessageAttachment {
   documentId: string;

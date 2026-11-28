@@ -38,6 +38,7 @@ Shared libraries:
 | GET | `/documents/:id` | One document with its pipeline status |
 | PATCH | `/documents/:id` | `{ "note": "…" }`: what the user knows about the file (artist, speaker, a correction), max 500 characters |
 | PATCH | `/chunks/:id` | `{ "content": "…" }`: correct a chunk's text; it is re-embedded and marked edited |
+| POST | `/chunks/:id/replace` | `{ "before": "…", "after": "…" }`: apply a correction confirmed in chat to the chunk's current text (every occurrence); 409 if `before` is no longer there |
 | GET | `/documents/:id/chunks` | Chunk inspector: text, token count, timestamps, first embedding values |
 | GET | `/documents/:id/events` | SSE: pipeline stage changes until `ready` or `failed` |
 | DELETE | `/documents/:id` | Delete a document; its files are removed through `document.deleted` |
@@ -53,10 +54,11 @@ Shared libraries:
 
 `POST /conversations/:id/messages` with `{"content": "..."}` returns `text/event-stream`:
 
-1. `retrieval`: the search query used, every hit with cosine similarity, vector/full-text rank and RRF score, and whether it went into the prompt (`used`, `below-threshold`, `over-budget`)
-2. `token`: answer text deltas
-3. `done`: the saved message with citations, plus Ollama's real `promptTokens` / `completionTokens` and our estimate
-4. `error`: if anything fails mid-stream
+1. `correction` (only when the message corrects a transcript or states a fact about a file): proposed edits `{chunkId, filename, startMs, endMs, before, after, context, occurrences}` and an optional note. Nothing is saved until the user confirms (`POST /chunks/:id/replace`, `PATCH /documents/:id`)
+2. `retrieval`: the search query used, every hit with cosine similarity, vector/full-text rank and RRF score, and whether it went into the prompt (`used`, `below-threshold`, `over-budget`)
+3. `token`: answer text deltas
+4. `done`: the saved message with citations, plus Ollama's real `promptTokens` / `completionTokens` and our estimate
+5. `error`: if anything fails mid-stream
 
 Each event is one message of the `ChatService.Answer` gRPC stream ([`proto/chat.proto`](proto/chat.proto)). Closing the HTTP request cancels the gRPC call, and chat-service aborts generation.
 

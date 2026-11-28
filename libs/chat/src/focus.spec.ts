@@ -76,9 +76,11 @@ describe('parseCondensed', () => {
         'x',
         files,
       ),
-    ).toEqual({
+    ).toMatchObject({
       query: 'summary of the Zorblax handbook',
       fileId: 'd1',
+      correction: null,
+      fact: null,
     });
   });
 
@@ -92,16 +94,74 @@ describe('parseCondensed', () => {
     ).toBeNull();
   });
 
+  it('ignores correction wording when the model says the message is not a correction', () => {
+    const reply = (flag: boolean) =>
+      `{"corrects_file":${flag},"wrong":"top of my mind","right":"top of my lip","fact":"","query":"q","file":"none"}`;
+    const msg = "It's 'Top of my lip!'";
+    expect(parseCondensed(reply(false), msg, files).correction).toBeNull();
+    expect(parseCondensed(reply(true), msg, files).correction).toEqual({
+      wrong: 'top of my mind',
+      right: 'top of my lip',
+    });
+  });
+
+  it('drops a correction whose wording is not in the latest message (copied from history)', () => {
+    const reply =
+      '{"corrects_file":true,"wrong":"top of my mind","right":"top of my lip","fact":"","query":"q","file":"none"}';
+    expect(
+      parseCondensed(reply, "What's the line after 'top of my mind'?", files)
+        .correction,
+    ).toBeNull();
+  });
+
+  it('drops a fact the message does not state', () => {
+    const reply = (fact: string) =>
+      `{"corrects_file":false,"wrong":"","right":"","fact":"${fact}","query":"q","file":"none"}`;
+    expect(
+      parseCondensed(
+        reply('Singer: Ivo Brandt'),
+        'Is the singer in the band?',
+        files,
+      ).fact,
+    ).toBeNull();
+    expect(
+      parseCondensed(reply('Artist: Ivo Brandt'), "It's by Ivo Brandt.", files)
+        .fact,
+    ).toBe('Artist: Ivo Brandt');
+  });
+
   it('falls back to the raw message on bad output', () => {
     expect(parseCondensed('not json', 'latest message', files)).toEqual({
       query: 'latest message',
       fileId: null,
+      correction: null,
+      fact: null,
     });
     expect(
       parseCondensed('{"file":"handbook.md"}', 'latest message', files),
-    ).toEqual({
-      query: 'latest message',
-      fileId: 'd1',
+    ).toMatchObject({ query: 'latest message', fileId: 'd1' });
+  });
+
+  it('reads a correction and a stated fact', () => {
+    const r = parseCondensed(
+      '{"query":"line about the boot","file":"handbook.md","wrong":"top of my mind","right":"top of my lip","fact":"Artist: Ivo Brandt"}',
+      "It's 'top of my lip' and it's by Ivo Brandt",
+      files,
+    );
+    expect(r.correction).toEqual({
+      wrong: 'top of my mind',
+      right: 'top of my lip',
     });
+    expect(r.fact).toBe('Artist: Ivo Brandt');
+  });
+
+  it('treats empty correction and fact fields as none', () => {
+    const r = parseCondensed(
+      '{"query":"q","file":"none","wrong":"","right":"","fact":"none"}',
+      'x',
+      files,
+    );
+    expect(r.correction).toBeNull();
+    expect(r.fact).toBeNull();
   });
 });

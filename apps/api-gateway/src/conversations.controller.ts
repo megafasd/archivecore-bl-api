@@ -125,6 +125,7 @@ export class ConversationsController {
       .subscribe({
         next: (e: ChatEvent) => {
           if (e.retrievalJson) write('retrieval', e.retrievalJson);
+          else if (e.correctionJson) write('correction', e.correctionJson);
           else if (e.token) write('token', JSON.stringify({ text: e.token }));
           else if (e.doneJson) write('done', e.doneJson);
           else if (e.error)

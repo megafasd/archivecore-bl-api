@@ -79,19 +79,54 @@ export interface Condensed {
   query: string;
   /** Document id of the sent file the message refers to, or null. */
   fileId: string | null;
+  /** The user corrected what a file says: the misheard words and the right ones. */
+  correction: { wrong: string; right: string } | null;
+  /** A fact the user stated about a file, as a short note ("Artist: Ivo Brandt"). */
+  fact: string | null;
 }
+
+const NONE: Omit<Condensed, 'query'> = {
+  fileId: null,
+  correction: null,
+  fact: null,
+};
 
 /**
  * Reads the condense step's JSON reply. Anything unexpected falls back to the
  * raw message with no file, which is today's behaviour.
  */
+/** Lowercase words only, for comparing phrases loosely. */
+const plain = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+/**
+ * A fact must come from the user's message: its value ("Ivo Brandt" in
+ * "Artist: Ivo Brandt") appears there. Drops facts the model invents.
+ */
+function grounded(fact: string, latest: string): boolean {
+  const value = plain(fact.slice(fact.lastIndexOf(':') + 1));
+  return value !== '' && plain(latest).includes(value);
+}
+
 export function parseCondensed(
   reply: string,
   latest: string,
   files: SentFile[],
 ): Condensed {
   try {
-    const parsed = JSON.parse(reply) as { query?: unknown; file?: unknown };
+    const parsed = JSON.parse(reply) as {
+      corrects_file?: unknown;
+      query?: unknown;
+      file?: unknown;
+      wrong?: unknown;
+      right?: unknown;
+      fact?: unknown;
+    };
+    const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
     const query =
       typeof parsed.query === 'string' && parsed.query.trim()
         ? parsed.query.trim().replace(/^["']|["']$/g, '')
@@ -100,8 +135,26 @@ export function parseCondensed(
       typeof parsed.file === 'string'
         ? files.find((f) => f.filename === parsed.file)
         : undefined;
-    return { query, fileId: file?.documentId ?? null };
+    const right = str(parsed.right);
+    const fact = str(parsed.fact);
+    return {
+      query,
+      fileId: file?.documentId ?? null,
+      // A correction needs at least the right wording; the wrong one can be inferred.
+      // The user wrote the corrected wording, so it must be in their message: this
+      // drops a correction the model copied from an earlier turn.
+      correction:
+        right &&
+        parsed.corrects_file !== false &&
+        plain(latest).includes(plain(right))
+          ? { wrong: str(parsed.wrong), right }
+          : null,
+      fact:
+        fact && fact.toLowerCase() !== 'none' && grounded(fact, latest)
+          ? fact
+          : null,
+    };
   } catch {
-    return { query: latest, fileId: null };
+    return { query: latest, ...NONE };
   }
 }

@@ -36,7 +36,11 @@ export interface ChatEvent {
   retrievalJson?: string | undefined;
   token?: string | undefined;
   doneJson?: string | undefined;
-  error?: string | undefined;
+  error?:
+    | string
+    | undefined;
+  /** A proposed fix for a misheard transcript, or a fact to save as a file's note (JSON). */
+  correctionJson?: string | undefined;
 }
 
 export const RAG_CHAT_V1_PACKAGE_NAME = "rag.chat.v1";

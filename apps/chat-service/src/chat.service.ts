@@ -4,6 +4,10 @@ import { OllamaService } from '@app/ai';
 import {
   buildPrompt,
   Condensed,
+  bestMatches,
+  contextAround,
+  CorrectionView,
+  locatePhrase,
   FOCUS_TOP_K,
   mergeWithFocus,
   MessageAttachment,
@@ -26,11 +30,12 @@ import {
   KnowledgeClient,
   StorageService,
 } from '@app/common';
-import { SearchHit } from '@app/contracts/knowledge';
+import { Chunk, SearchHit } from '@app/contracts/knowledge';
 
 /** One step of an answer, before it is encoded as a gRPC ChatEvent. */
 export type AnswerEvent =
   | { event: 'retrieval'; data: RetrievalView }
+  | { event: 'correction'; data: CorrectionView }
   | { event: 'token'; data: { text: string } }
   | { event: 'done'; data: DoneView };
 
@@ -54,7 +59,9 @@ const CONDENSE_PROMPT = `Rewrite the user's latest message as one standalone sea
 Resolve pronouns and references using the conversation. Keep names, numbers and key terms.
 Also say which of the files the user recently sent the latest message is about, or "none".
 Choose a file only when the message refers to it ("this file", "the song", "it", or its content), not just because it was sent earlier.
-Reply as JSON: {"query": "...", "file": "<file name>" or "none"}.`;
+If the latest message corrects what a file says (for example a misheard lyric or word), set "corrects_file" to true, "right" to the user's corrected wording and "wrong" to the wrong words as the assistant or the transcript had them; use a few words of context on both so the phrase is unique (for example "top of my mind" and "top of my lip"). Otherwise set "corrects_file" to false and leave both empty.
+If the latest message states a fact about a file (artist, title, speaker, date), set "fact" to a short "Label: value" note using the user's words, such as "Artist: <name>". Otherwise leave it empty.
+Reply as JSON: {"corrects_file": true or false, "wrong": "...", "right": "...", "fact": "...", "query": "...", "file": "<file name>" or "none"}.`;
 
 @Injectable()
 export class ChatService {
@@ -113,9 +120,9 @@ export class ChatService {
     // 1. A follow-up like "and what about the second one?" is useless as a search query.
     //    The same call says which recently sent file, if any, the message is about.
     const sentFiles = recentSentFiles(past.map(toMessageView));
-    const condensed = history.length
+    const condensed: Condensed = history.length
       ? await this.condense(history, text, sentFiles)
-      : { query: text, fileId: null };
+      : { query: text, fileId: null, correction: null, fact: null };
     const query = condensed.query;
 
     // Files the user points at: sent with this message, or named by the follow-up.
@@ -152,7 +159,36 @@ export class ChatService {
     //    always qualify (similarity cannot tell "summarize this file" from an
     //    unrelated question); everything else must clear the similarity cutoff.
     const merged = mergeWithFocus(hits, focus.hits, this.config.minSimilarity);
+
+    // A correction or stated fact: propose edits for the user to confirm, and
+    // tell the model plainly in this turn (earlier answers may say otherwise).
+    const lastAnswer = [...past].reverse().find((m) => m.role === 'assistant');
+    const cited = lastAnswer ? toMessageView(lastAnswer).citations : [];
+    // Where to look for the misheard words: the files the user points at, the
+    // files the previous answer cited, then the files retrieved for this message.
+    const correctionDocIds = [
+      ...new Set([
+        ...focusFileIds,
+        ...cited.map((c) => c.documentId),
+        ...merged.relevant.map((h) => h.chunk!.documentId),
+      ]),
+    ].slice(0, MAX_CORRECTION_FILES);
+    const proposal = await this.proposeCorrection(
+      condensed,
+      cited,
+      focusFileIds,
+      correctionDocIds,
+      sentFiles,
+    );
+    if (condensed.correction || condensed.fact)
+      this.logger.log(
+        `correction ${JSON.stringify(condensed.correction)} fact ${JSON.stringify(condensed.fact)}: ` +
+          `${proposal?.edits.length ?? 0} edit(s) in ${correctionDocIds.length} file(s)`,
+      );
+    if (proposal) yield { event: 'correction', data: proposal };
+
     const prompt = buildPrompt({
+      instructions: correctionInstructions(condensed),
       system: SYSTEM_PROMPT,
       history,
       hits: await this.withKeyframes(
@@ -274,6 +310,99 @@ export class ChatService {
     return out;
   }
 
+  /**
+   * Finds where the user's correction belongs: first in the chunks the
+   * previous answer cited (what the user is most likely correcting), then in
+   * every chunk of `documentIds`. Returns null when there is nothing to propose.
+   */
+  private async proposeCorrection(
+    condensed: Condensed,
+    cited: Citation[],
+    focusFileIds: string[],
+    documentIds: string[],
+    sentFiles: SentFile[],
+  ): Promise<CorrectionView | null> {
+    const edits: CorrectionView['edits'] = [];
+    if (condensed.correction) {
+      const { wrong, right } = condensed.correction;
+      const candidates = new Map<
+        string,
+        Chunk & { filename: string; modality: string }
+      >();
+      for (const c of cited) {
+        if (candidates.has(c.chunkId)) continue;
+        const chunk = await this.knowledge.chunks
+          .get({ id: c.chunkId })
+          .catch(() => null);
+        if (chunk)
+          candidates.set(chunk.id, {
+            ...chunk,
+            filename: c.filename,
+            modality: c.modality,
+          });
+      }
+      for (const documentId of documentIds) {
+        const doc = await this.knowledge.documents
+          .get({ id: documentId })
+          .catch(() => null);
+        if (!doc) continue;
+        const { chunks } = await this.knowledge.chunks.listByDocument({
+          id: documentId,
+        });
+        for (const chunk of chunks) {
+          if (!candidates.has(chunk.id))
+            candidates.set(chunk.id, {
+              ...chunk,
+              filename: doc.filename,
+              modality: doc.modality,
+            });
+        }
+      }
+      // Each chunk's best match, then only the best of those: a similar line
+      // elsewhere is not the one the user meant (a repeated chorus ties).
+      const found = [...candidates.values()].flatMap((chunk) =>
+        locatePhrase(chunk.content, wrong, right).map((m) => ({ ...m, chunk })),
+      );
+      const seen = new Set<string>();
+      for (const { chunk, ...m } of bestMatches(found)) {
+        const key = `${chunk.id}:${m.before}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        edits.push({
+          chunkId: chunk.id,
+          documentId: chunk.documentId,
+          filename: chunk.filename,
+          modality: chunk.modality,
+          startMs: chunk.startMs,
+          endMs: chunk.endMs,
+          before: m.before,
+          after: m.after,
+          context: contextAround(chunk.content, m),
+          occurrences: chunk.content.split(m.before).length - 1,
+        });
+      }
+    }
+
+    // A stated fact goes to the file the message is about, else the one last cited.
+    let note: CorrectionView['note'] = null;
+    if (condensed.fact) {
+      const target =
+        sentFiles.find((f) => f.documentId === focusFileIds[0]) ??
+        (cited[0]
+          ? { documentId: cited[0].documentId, filename: cited[0].filename }
+          : null);
+      if (target) note = { ...target, text: condensed.fact };
+    }
+
+    if (edits.length === 0 && !note) return null;
+    return {
+      wrong: condensed.correction?.wrong ?? '',
+      right: condensed.correction?.right ?? '',
+      edits: edits.slice(0, MAX_PROPOSED_EDITS),
+      note,
+    };
+  }
+
   private async condense(
     history: HistoryTurn[],
     latest: string,
@@ -300,16 +429,29 @@ export class ChatService {
           },
         ],
         {
-          maxTokens: 128,
+          maxTokens: 200,
           temperature: 0,
           // Structured output: the file must be one of the names offered, or "none".
+          // The correction fields come first: deciding them before writing the
+          // query made the 4B model catch 6/6 corrections instead of 2/6.
           format: {
             type: 'object',
             properties: {
+              corrects_file: { type: 'boolean' },
+              wrong: { type: 'string' },
+              right: { type: 'string' },
+              fact: { type: 'string' },
               query: { type: 'string' },
               file: { type: 'string', enum: [...names, 'none'] },
             },
-            required: ['query', 'file'],
+            required: [
+              'corrects_file',
+              'wrong',
+              'right',
+              'fact',
+              'query',
+              'file',
+            ],
           },
         },
       );
@@ -318,7 +460,7 @@ export class ChatService {
       this.logger.warn(
         `Query condensing failed, using the raw message: ${(e as Error).message}`,
       );
-      return { query: latest, fileId: null };
+      return { query: latest, fileId: null, correction: null, fact: null };
     }
   }
 
@@ -364,6 +506,32 @@ export class ChatService {
       }),
     };
   }
+}
+
+/** Cards beyond this many would be noise; the inspector handles bulk fixes. */
+const MAX_PROPOSED_EDITS = 8;
+/** Files whose chunks are searched for the words the user corrected. */
+const MAX_CORRECTION_FILES = 3;
+
+/**
+ * Lines for this turn's prompt when the user corrects a transcript or states a
+ * fact. Stated in the question itself because a small model otherwise sides
+ * with the excerpt and with its own earlier answers.
+ */
+export function correctionInstructions(c: Condensed): string[] {
+  const lines: string[] = [];
+  if (c.correction) {
+    const what = c.correction.wrong
+      ? `"${c.correction.wrong}" should be "${c.correction.right}"`
+      : `the right wording is "${c.correction.right}"`;
+    lines.push(
+      `Correction from the user: ${what}. Treat the corrected wording as right, even where an excerpt or an earlier answer says otherwise, and say the transcript misheard it.`,
+    );
+  }
+  if (c.fact) {
+    lines.push(`The user states: "${c.fact}". Treat it as true for that file.`);
+  }
+  return lines;
 }
 
 function toContextHit(h: SearchHit): ContextHit {

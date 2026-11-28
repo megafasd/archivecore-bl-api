@@ -39,5 +39,7 @@ message ChatEvent {
     string token = 2;
     string done_json = 3;
     string error = 4;
+    // A proposed fix for a misheard transcript, or a fact to save as a file's note (JSON).
+    string correction_json = 5;
   }
 }

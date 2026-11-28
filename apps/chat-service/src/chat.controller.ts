@@ -17,6 +17,8 @@ function toGrpc(e: AnswerEvent): ChatEvent {
   switch (e.event) {
     case 'retrieval':
       return { retrievalJson: JSON.stringify(e.data) };
+    case 'correction':
+      return { correctionJson: JSON.stringify(e.data) };
     case 'token':
       return { token: e.data.text };
     case 'done':

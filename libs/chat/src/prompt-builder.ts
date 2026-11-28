@@ -38,6 +38,8 @@ export interface PromptInput {
   historyShare?: number;
   /** Estimated cost of one image in the vision model's context. */
   tokensPerImage?: number;
+  /** Lines placed just before the question, e.g. the user's correction. */
+  instructions?: string[];
   count: (text: string) => number;
 }
 
@@ -101,14 +103,16 @@ function contextBlock(hits: NumberedHit[]): string {
 export const NO_CONTEXT_NOTE =
   "(No excerpts from the user's files are relevant to this question. Answer without citation numbers.)";
 
-function userMessage(question: string, hits: NumberedHit[]): string {
-  if (hits.length === 0)
-    return `${question}
-
-${NO_CONTEXT_NOTE}`;
+function userMessage(
+  question: string,
+  hits: NumberedHit[],
+  instructions: string[] = [],
+): string {
+  const lead = instructions.map((l) => `${l}\n`).join('');
+  if (hits.length === 0) return `${lead}${question}\n\n${NO_CONTEXT_NOTE}`;
   return (
     `Excerpts from the user's files that may be relevant (cite them as [n]):\n\n` +
-    `${contextBlock(hits)}\n\n---\n${focusLine(hits)}Question: ${question}`
+    `${contextBlock(hits)}\n\n---\n${focusLine(hits)}${lead}Question: ${question}`
   );
 }
 
@@ -142,7 +146,8 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
   const msgCost = (text: string) => count(text) + PER_MESSAGE_OVERHEAD;
 
   const fixed =
-    msgCost(input.system) + msgCost(userMessage(input.question, []));
+    msgCost(input.system) +
+    msgCost(userMessage(input.question, [], input.instructions));
   let remaining = budgetTokens - fixed;
   const historyReserve = Math.max(
     0,
@@ -190,7 +195,7 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
   const images = used.flatMap((h) => h.images ?? []);
   const finalUser: ChatMessage = {
     role: 'user',
-    content: userMessage(input.question, used),
+    content: userMessage(input.question, used, input.instructions),
     ...(images.length ? { images } : {}),
   };
   const messages: ChatMessage[] = [
