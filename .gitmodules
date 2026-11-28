@@ -1,0 +1,3 @@
+[submodule "common-proto"]
+	path = common-proto
+	url = ../common-proto

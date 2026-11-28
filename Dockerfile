@@ -7,7 +7,7 @@ FROM node:24-bookworm-slim AS build
 ARG APP
 WORKDIR /app
 COPY package*.json ./
-# Generated gRPC types are committed, so no install scripts (protoc download) are needed.
+# gRPC types come generated from the common-proto submodule, so no install scripts are needed.
 RUN npm ci --ignore-scripts
 COPY . .
 RUN npx nest build ${APP}
@@ -25,7 +25,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY --from=build /app/dist/apps/${APP} ./dist
-COPY proto ./proto
+COPY common-proto/proto ./common-proto/proto
 RUN mkdir -p /data && chown node:node /data
 VOLUME /data
 USER node

@@ -60,12 +60,6 @@
       "root": "libs/chat",
       "entryFile": "index",
       "sourceRoot": "libs/chat/src"
-    },
-    "contracts": {
-      "type": "library",
-      "root": "libs/contracts",
-      "entryFile": "index",
-      "sourceRoot": "libs/contracts/src"
     }
   }
 }

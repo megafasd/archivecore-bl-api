@@ -19,7 +19,7 @@ async function bootstrap() {
       transport: Transport.GRPC,
       options: {
         package: RAG_CHAT_V1_PACKAGE_NAME,
-        protoPath: join(process.cwd(), 'proto', 'chat.proto'),
+        protoPath: join(process.cwd(), 'common-proto', 'proto', 'chat.proto'),
         url: `0.0.0.0:${port}`,
         loader: grpcLoader,
         maxReceiveMessageLength: GRPC_MAX_MESSAGE,

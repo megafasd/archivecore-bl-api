@@ -23,7 +23,7 @@
       "@app/ingestion/*": ["libs/ingestion/src/*"],
       "@app/chat": ["libs/chat/src"],
       "@app/chat/*": ["libs/chat/src/*"],
-      "@app/contracts/*": ["libs/contracts/src/*"]
+      "@app/contracts/*": ["common-proto/ts/*"]
     },
     "incremental": false,
     "skipLibCheck": true,

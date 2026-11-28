@@ -6,6 +6,7 @@
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
+    "prebuild": "node scripts/check-submodule.mjs",
     "build": "nest build api-gateway && nest build ingestion-worker && nest build chat-service",
     "format": "prettier --write \"apps/**/*.ts\" \"libs/**/*.ts\"",
     "lint": "eslint \"{apps,libs}/**/*.ts\" --fix",
@@ -13,8 +14,6 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "proto:sync": "node scripts/proto-sync.mjs",
-    "proto:gen": "node scripts/proto-gen.mjs",
     "start:api-gateway": "node dist/apps/api-gateway/apps/api-gateway/src/main.js",
     "start:ingestion-worker": "node dist/apps/ingestion-worker/apps/ingestion-worker/src/main.js",
     "start:chat-service": "node dist/apps/chat-service/apps/chat-service/src/main.js"
@@ -51,7 +50,6 @@
     "eslint-config-prettier": "^10.0.1",
     "eslint-plugin-prettier": "^5.2.2",
     "globals": "^16.0.0",
-    "grpc-tools": "^1.12.4",
     "jest": "^30.0.0",
     "prettier": "^3.4.2",
     "source-map-support": "^0.5.21",
@@ -59,7 +57,6 @@
     "ts-jest": "^29.2.5",
     "ts-loader": "^9.5.2",
     "ts-node": "^10.9.2",
-    "ts-proto": "^2.23.9",
     "tsconfig-paths": "^4.2.0",
     "typescript": "^5.7.3",
     "typescript-eslint": "^8.20.0"
@@ -89,7 +86,7 @@
       "^@app/ai(|/.*)$": "<rootDir>/libs/ai/src/$1",
       "^@app/ingestion(|/.*)$": "<rootDir>/libs/ingestion/src/$1",
       "^@app/chat(|/.*)$": "<rootDir>/libs/chat/src/$1",
-      "^@app/contracts/(.*)$": "<rootDir>/libs/contracts/src/$1"
+      "^@app/contracts/(.*)$": "<rootDir>/common-proto/ts/$1"
     }
   }
 }

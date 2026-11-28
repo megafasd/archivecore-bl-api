@@ -26,7 +26,7 @@ Shared libraries:
 | [`libs/ai`](libs/ai/src) | Ollama (embeddings, chat, vision captions), Whisper, ffmpeg |
 | [`libs/ingestion`](libs/ingestion/src) | Text extraction, chunkers, video scene planning |
 | [`libs/chat`](libs/chat/src) | Prompt building with a token budget; the view models sent to the browser |
-| [`libs/contracts`](libs/contracts/src) | Generated from `proto/` |
+| [`common-proto`](../common-proto) (submodule) | The gRPC contracts and their generated types, imported as `@app/contracts/<name>` |
 
 ## Endpoints (api-gateway)
 
@@ -60,7 +60,7 @@ Shared libraries:
 4. `done`: the saved message with citations, plus Ollama's real `promptTokens` / `completionTokens` and our estimate
 5. `error`: if anything fails mid-stream
 
-Each event is one message of the `ChatService.Answer` gRPC stream ([`proto/chat.proto`](proto/chat.proto)). Closing the HTTP request cancels the gRPC call, and chat-service aborts generation.
+Each event is one message of the `ChatService.Answer` gRPC stream ([`chat.proto`](common-proto/proto/chat.proto)). Closing the HTTP request cancels the gRPC call, and chat-service aborts generation.
 
 ## Messaging
 
@@ -100,6 +100,7 @@ Each event is one message of the `ChatService.Answer` gRPC stream ([`proto/chat.
 The service layer, Redis, Ollama and Whisper must be running (see `../infra`). ffmpeg is only in the ingestion-worker Docker image, so run audio and video through compose.
 
 ```
+git -c protocol.file.allow=always submodule update --init   # the contracts; the flag is needed while the URL is a local path
 cp .env.example .env
 npm install
 npm run build
@@ -113,4 +114,4 @@ node scripts/ask.mjs "question" ...
 
 Docker: one image per app, `docker build --build-arg APP=api-gateway .`
 
-`knowledge.proto` and `conversation.proto` are owned by `../service-layer`; after they change, run `npm run proto:sync` here. `chat.proto` is owned here.
+All three contracts (`knowledge.proto`, `conversation.proto` and the internal `chat.proto`) live in [`common-proto`](../common-proto), a git submodule at `common-proto/`; this repo runs no protoc. To change one, edit and tag it in `common-proto` (see its README), then bump the submodule here: `cd common-proto && git fetch && git checkout <tag>`, and commit the new pointer.

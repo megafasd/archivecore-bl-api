@@ -52,7 +52,7 @@ function grpcClient(
     transport: Transport.GRPC,
     options: {
       package: pkg,
-      protoPath: join(process.cwd(), 'proto', proto),
+      protoPath: join(process.cwd(), 'common-proto', 'proto', proto),
       url,
       loader: grpcLoader,
       maxReceiveMessageLength: GRPC_MAX_MESSAGE,
