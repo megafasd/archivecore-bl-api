@@ -4,19 +4,27 @@ import {
   Logger,
   OnApplicationBootstrap,
 } from '@nestjs/common';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { extractSpeechAudio, probeDurationMs } from '../ai/ffmpeg';
+import {
+  detectSceneCuts,
+  extractFrame,
+  extractSpeechAudio,
+  hasAudio,
+  probeDurationMs,
+} from '../ai/ffmpeg';
 import { OllamaService } from '../ai/ollama.service';
 import { WhisperService } from '../ai/whisper.service';
 import { APP_CONFIG, type AppConfig } from '../config';
 import { Document } from '../generated/rag';
 import { RagClient } from '../grpc/rag-client';
 import { StorageService } from '../storage/storage.service';
+import { countTokens } from '../tokens/tokens';
 import { chunkText } from './chunker';
 import { extractText } from './extract-text';
 import { IngestionEvents } from './ingestion-events';
-import { chunkSegments } from './segment-chunker';
+import { chunkSegments, TimedSegment } from './segment-chunker';
+import { planScenes, segmentsByScene } from './video-scenes';
 
 /** A chunk ready to embed. Timeline fields are -1 for text documents. */
 export interface PreparedChunk {
@@ -119,6 +127,8 @@ export class IngestionService implements OnApplicationBootstrap {
         return this.prepareText(doc, source);
       case 'audio':
         return this.prepareAudio(doc, source);
+      case 'video':
+        return this.prepareVideo(doc, source);
       default:
         throw new Error(`${doc.modality} ingestion is not implemented yet`);
     }
@@ -142,6 +152,120 @@ export class IngestionService implements OnApplicationBootstrap {
     source: string,
   ): Promise<PreparedChunk[]> {
     const durationMs = await probeDurationMs(source);
+    const segments = await this.transcribe(doc, source, durationMs);
+    if (segments.length === 0) throw new Error('No speech was detected');
+
+    return chunkSegments(segments, {
+      maxTokens: this.config.chunkTokens,
+      overlapTokens: this.config.chunkOverlap,
+      maxDurationMs: this.config.mediaWindowMs,
+    }).map((c) => ({ ...c, framePath: '' }));
+  }
+
+  /**
+   * Video: one chunk per scene that fuses what is said with what is shown.
+   *   1. keyframes at scene changes (plus a floor of one per window, capped)
+   *   2. Whisper on the audio track, if there is one
+   *   3. a vision caption per keyframe, including on-screen text
+   *   4. "Speech: … / On screen: …" chunks carrying the scene's time range and keyframe
+   */
+  private async prepareVideo(
+    doc: Document,
+    source: string,
+  ): Promise<PreparedChunk[]> {
+    const durationMs = await probeDurationMs(source);
+    await this.setStatus(doc, 'extracting', {
+      durationMs,
+      message: 'Detecting scene changes',
+    });
+    const cuts = await detectSceneCuts(source, this.config.sceneThreshold);
+    const scenes = planScenes(cuts, durationMs, {
+      maxSceneMs: this.config.mediaWindowMs,
+      minSceneMs: 2000,
+      maxScenes: this.config.maxKeyframes,
+    });
+    if (scenes.length === 0) throw new Error('Could not read the video');
+
+    const framesDir = this.storage.framesDir(doc.id);
+    await mkdir(framesDir, { recursive: true });
+    const frames: string[] = [];
+    for (const scene of scenes) {
+      this.throwIfCancelled(doc.id);
+      const frame = join(framesDir, `${scene.index}.jpg`);
+      await extractFrame(source, scene.frameAtMs, frame);
+      frames.push(frame);
+      this.events.emit({
+        documentId: doc.id,
+        status: 'extracting',
+        progress: frames.length / scenes.length,
+        message: `${frames.length}/${scenes.length} keyframes (${cuts.length} cuts detected)`,
+      });
+    }
+
+    const segments = (await hasAudio(source))
+      ? await this.transcribe(doc, source, durationMs)
+      : [];
+    const speechByScene = segmentsByScene(scenes, segments);
+
+    await this.setStatus(doc, 'captioning', { progress: 0 });
+    const captions: string[] = [];
+    for (const scene of scenes) {
+      this.throwIfCancelled(doc.id);
+      const narration = speechByScene[scene.index].map((s) => s.text).join(' ');
+      const image = (await readFile(frames[scene.index])).toString('base64');
+      captions.push(
+        await this.ollama.caption(image, narration).catch((e: Error) => {
+          this.logger.warn(`caption ${scene.index} failed: ${e.message}`);
+          return '';
+        }),
+      );
+      this.events.emit({
+        documentId: doc.id,
+        status: 'captioning',
+        progress: captions.length / scenes.length,
+        message: `${captions.length}/${scenes.length} keyframes described`,
+      });
+    }
+
+    return scenes.flatMap((scene) => {
+      const visual = captions[scene.index] || '(no description)';
+      const framePath = this.storage.toRelative(frames[scene.index]);
+      const fuse = (speech: string) =>
+        `Speech: ${speech || '(none)'}\nOn screen: ${visual}`;
+      const speech = speechByScene[scene.index];
+      const whole = fuse(speech.map((s) => s.text).join(' '));
+      const base = { startMs: scene.startMs, endMs: scene.endMs, framePath };
+
+      if (countTokens(whole) <= this.config.chunkTokens) {
+        return [{ ...base, content: whole, tokenCount: countTokens(whole) }];
+      }
+      // Long narration over one shot: split the speech, repeat the visual in each part.
+      const room = Math.max(
+        this.config.chunkOverlap + 20,
+        this.config.chunkTokens - countTokens(fuse('')),
+      );
+      return chunkSegments(speech, {
+        maxTokens: room,
+        overlapTokens: Math.min(this.config.chunkOverlap, Math.floor(room / 2)),
+      }).map((w) => {
+        const content = fuse(w.content);
+        return {
+          content,
+          tokenCount: countTokens(content),
+          startMs: Math.max(scene.startMs, w.startMs),
+          endMs: Math.min(scene.endMs, w.endMs),
+          framePath,
+        };
+      });
+    });
+  }
+
+  /** ffmpeg to 16 kHz mono WAV, then Whisper with segment timestamps. */
+  private async transcribe(
+    doc: Document,
+    source: string,
+    durationMs: number,
+  ): Promise<TimedSegment[]> {
     await this.setStatus(doc, 'transcribing', {
       durationMs,
       message: 'Converting audio',
@@ -156,15 +280,7 @@ export class IngestionService implements OnApplicationBootstrap {
       status: 'transcribing',
       message: 'Running Whisper',
     });
-    const transcript = await this.whisper.transcribe(wav);
-    if (transcript.segments.length === 0)
-      throw new Error('No speech was detected');
-
-    return chunkSegments(transcript.segments, {
-      maxTokens: this.config.chunkTokens,
-      overlapTokens: this.config.chunkOverlap,
-      maxDurationMs: this.config.mediaWindowMs,
-    }).map((c) => ({ ...c, framePath: '' }));
+    return (await this.whisper.transcribe(wav)).segments;
   }
 
   private async embedAndStore(doc: Document, chunks: PreparedChunk[]) {

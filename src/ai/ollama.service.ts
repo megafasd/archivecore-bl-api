@@ -108,6 +108,31 @@ export class OllamaService implements OnApplicationBootstrap {
     return (r.message?.content ?? '').trim();
   }
 
+  /**
+   * Describes one video keyframe for the search index. The prompt asks for
+   * on-screen text verbatim, because slides and UI text are often never spoken,
+   * and passes nearby narration so the description can name what is shown.
+   */
+  caption(imageBase64: string, narration: string): Promise<string> {
+    const context = narration.trim()
+      ? `\n\nNarration around this moment, for context only:\n"${narration.trim().slice(0, 1200)}"`
+      : '';
+    return this.complete(
+      [
+        {
+          role: 'user',
+          content:
+            'Describe this video frame for a search index in 2-4 sentences: setting, people, objects and actions. ' +
+            'Then write "Text on screen:" followed by every piece of visible text transcribed exactly ' +
+            '(slide titles, bullet points, numbers, code, UI labels), or "none".' +
+            context,
+          images: [imageBase64],
+        },
+      ],
+      { maxTokens: 320, temperature: 0.1 },
+    );
+  }
+
   /** Streams an answer. The final event carries Ollama's real token counts. */
   async *chatStream(
     messages: ChatMessage[],

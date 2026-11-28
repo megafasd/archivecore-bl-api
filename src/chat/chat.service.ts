@@ -1,8 +1,10 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { readFile } from 'node:fs/promises';
 import { OllamaService } from '../ai/ollama.service';
 import { APP_CONFIG, type AppConfig } from '../config';
 import { Message, SearchHit } from '../generated/rag';
 import { RagClient } from '../grpc/rag-client';
+import { StorageService } from '../storage/storage.service';
 import { countTokens } from '../tokens/tokens';
 import {
   buildPrompt,
@@ -18,6 +20,7 @@ Some questions arrive with numbered excerpts retrieved from the user's uploaded 
   If general knowledge cannot answer it (for example, a private name or code), say briefly that you don't know.
 - Only cite numbers that appear in the current message's excerpts. With no excerpts, use no brackets at all.
 - Audio and video excerpts are transcripts and visual descriptions with timestamps; mention the timestamp when it helps.
+- Attached images are keyframes of the video excerpts, in excerpt order; read them for details the text may miss.
 Answer in Markdown, concisely.`;
 
 const CONDENSE_PROMPT = `Rewrite the user's latest message as one standalone search query that can be understood without the conversation.
@@ -101,6 +104,7 @@ export class ChatService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly rag: RagClient,
     private readonly ollama: OllamaService,
+    private readonly storage: StorageService,
   ) {}
 
   /**
@@ -154,9 +158,10 @@ export class ChatService {
     const prompt = buildPrompt({
       system: SYSTEM_PROMPT,
       history,
-      hits: relevant.map(toContextHit),
+      hits: await this.withKeyframes(relevant.map(toContextHit)),
       question: text,
       budgetTokens: this.config.numCtx - this.config.answerReserveTokens,
+      tokensPerImage: this.config.imageTokens,
       count: countTokens,
     });
 
@@ -207,6 +212,30 @@ export class ChatService {
         usage: { ...usage, estimatedPromptTokens: prompt.estimatedTokens },
       },
     };
+  }
+
+  /**
+   * Attaches the real keyframe of the best video hits, so the vision model sees
+   * the frame and not only its caption. Capped, since each image costs context.
+   */
+  private async withKeyframes(hits: ContextHit[]): Promise<ContextHit[]> {
+    let budget = this.config.maxPromptImages;
+    const out: ContextHit[] = [];
+    for (const h of hits) {
+      if (!h.framePath || budget <= 0) {
+        out.push(h);
+        continue;
+      }
+      try {
+        const image = await readFile(this.storage.fromRelative(h.framePath));
+        out.push({ ...h, images: [image.toString('base64')] });
+        budget--;
+      } catch (e) {
+        this.logger.warn(`keyframe ${h.framePath}: ${(e as Error).message}`);
+        out.push(h);
+      }
+    }
+    return out;
   }
 
   private async condense(
@@ -293,6 +322,7 @@ function toContextHit(h: SearchHit): ContextHit {
     startMs: c.startMs,
     endMs: c.endMs,
     similarity: h.similarity,
+    framePath: c.framePath || undefined,
   };
 }
 
@@ -307,7 +337,7 @@ function toCitation(h: NumberedHit, answer: string): Citation {
     endMs: h.endMs,
     similarity: h.similarity,
     snippet: h.content.slice(0, 280),
-    hasFrame: (h.images?.length ?? 0) > 0,
+    hasFrame: !!h.framePath,
     cited: new RegExp(`\\[${h.n}\\]`).test(answer),
   };
 }

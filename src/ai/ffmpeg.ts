@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { parseSceneScores, pickCuts } from '../ingestion/video-scenes';
 
 const exec = promisify(execFile);
 const MAX_BUFFER = 64 * 1024 * 1024;
@@ -70,5 +71,48 @@ export function extractSpeechAudio(input: string, outputWav: string) {
     '-c:a',
     'pcm_s16le',
     outputWav,
+  ]);
+}
+
+/**
+ * Scene cut timestamps from ffmpeg's per-frame scene score. Frames are sampled
+ * at 5 fps and 320 px wide, which keeps hard cuts and is fast to decode.
+ */
+export async function detectSceneCuts(
+  input: string,
+  threshold: number,
+): Promise<number[]> {
+  const log = await ffmpeg([
+    '-i',
+    input,
+    '-an',
+    '-vf',
+    "fps=5,scale=320:-2,select='gte(scene,0)',metadata=print:key=lavfi.scene_score",
+    '-f',
+    'null',
+    '-',
+  ]);
+  return pickCuts(parseSceneScores(log), threshold);
+}
+
+/** Grabs one frame as a JPEG, scaled so the vision model gets a sensible size. */
+export function extractFrame(
+  input: string,
+  atMs: number,
+  outputJpg: string,
+  width = 768,
+) {
+  return ffmpeg([
+    '-ss',
+    (atMs / 1000).toFixed(3),
+    '-i',
+    input,
+    '-frames:v',
+    '1',
+    '-vf',
+    `scale='min(${width},iw)':-2`,
+    '-q:v',
+    '3',
+    outputJpg,
   ]);
 }

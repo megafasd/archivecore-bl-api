@@ -9,6 +9,8 @@ export interface ContextHit {
   startMs: number;
   endMs: number;
   similarity: number;
+  /** Stored keyframe of a video chunk, relative to the storage root. */
+  framePath?: string;
   /** Base64 keyframe(s) sent to the vision model alongside the text. */
   images?: string[];
 }

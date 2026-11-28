@@ -23,6 +23,12 @@ export interface AppConfig {
   chunkOverlap: number;
   /** Longest span of audio/video one chunk may cover, so timestamp citations stay precise. */
   mediaWindowMs: number;
+  sceneThreshold: number;
+  maxKeyframes: number;
+  /** Estimated context cost of one keyframe in the vision model. */
+  imageTokens: number;
+  /** Keyframes sent with one prompt, at most. */
+  maxPromptImages: number;
   topK: number;
   minSimilarity: number;
   answerReserveTokens: number;
@@ -53,6 +59,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     chunkTokens: num(env.CHUNK_TOKENS, 400),
     chunkOverlap: num(env.CHUNK_OVERLAP, 60),
     mediaWindowMs: num(env.MEDIA_WINDOW_SECONDS, 30) * 1000,
+    sceneThreshold: num(env.VIDEO_SCENE_THRESHOLD, 0.3),
+    maxKeyframes: num(env.VIDEO_MAX_KEYFRAMES, 40),
+    imageTokens: num(env.IMAGE_TOKENS, 400),
+    maxPromptImages: num(env.MAX_PROMPT_IMAGES, 3),
     topK: num(env.RAG_TOP_K, 6),
     minSimilarity: num(env.RAG_MIN_SIMILARITY, 0.45),
     answerReserveTokens: num(env.ANSWER_RESERVE_TOKENS, 1024),
