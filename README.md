@@ -36,6 +36,8 @@ Shared libraries:
 | POST | `/documents` | Upload to the shared library (multipart `file`) |
 | GET | `/documents` | List library documents |
 | GET | `/documents/:id` | One document with its pipeline status |
+| PATCH | `/documents/:id` | `{ "note": "…" }`: what the user knows about the file (artist, speaker, a correction), max 500 characters |
+| PATCH | `/chunks/:id` | `{ "content": "…" }`: correct a chunk's text; it is re-embedded and marked edited |
 | GET | `/documents/:id/chunks` | Chunk inspector: text, token count, timestamps, first embedding values |
 | GET | `/documents/:id/events` | SSE: pipeline stage changes until `ready` or `failed` |
 | DELETE | `/documents/:id` | Delete a document; its files are removed through `document.deleted` |
@@ -44,7 +46,7 @@ Shared libraries:
 | POST/GET | `/conversations` | Create / list conversations |
 | GET/DELETE | `/conversations/:id` | Get / delete (messages go with it; attachments through `conversation.deleted`) |
 | GET | `/conversations/:id/messages` | History with citations and token usage |
-| POST | `/conversations/:id/messages` | Send a message; the answer streams back as SSE |
+| POST | `/conversations/:id/messages` | `{ "content": "…", "attachmentIds": [...] }`: send a message (with the chat files sent along); the answer streams back as SSE |
 | GET/POST | `/conversations/:id/attachments` | Files searchable only inside this conversation |
 
 ### Chat stream

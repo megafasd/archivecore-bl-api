@@ -18,6 +18,8 @@ import {
   bullOptions,
   StorageService,
 } from '@app/common';
+import { OllamaService } from '@app/ai';
+import { ChunksController } from './chunks.controller';
 import { ConversationsController } from './conversations.controller';
 import { DocumentEventsController } from './document-events.controller';
 import { DocumentsController } from './documents.controller';
@@ -61,6 +63,7 @@ import { ProgressService } from './progress.service';
     MediaController,
     ConversationsController,
     DocumentEventsController,
+    ChunksController,
   ],
   providers: [
     { provide: APP_CONFIG, useFactory: () => loadConfig() },
@@ -71,6 +74,8 @@ import { ProgressService } from './progress.service';
     StorageService,
     ProgressService,
     DocumentsService,
+    // Re-embeds chunks the user corrects (PATCH /chunks/:id).
+    OllamaService,
   ],
 })
 export class GatewayModule {}

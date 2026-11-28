@@ -85,7 +85,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     whisperPrompt: (env.WHISPER_PROMPT ?? '').trim(),
     whisperFilterHallucinations: flag(env.WHISPER_FILTER_HALLUCINATIONS, true),
 
-    whisperLowConfidence: num(env.WHISPER_LOW_CONFIDENCE, 0.6),
+    whisperLowConfidence: num(env.WHISPER_LOW_CONFIDENCE, 0.7),
     deliveryEnabled: flag(env.DELIVERY_ENABLED, true),
     sentimentEnabled: flag(env.SENTIMENT_ENABLED, true),
 

@@ -26,6 +26,8 @@ service ChatService {
 message AnswerRequest {
   string conversation_id = 1;
   string content = 2;
+  // Conversation attachments sent with this message; shown on the user message.
+  repeated string attachment_ids = 3;
 }
 
 // One step of the answer, in order: retrieval, then tokens, then done (or error).

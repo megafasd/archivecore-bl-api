@@ -23,6 +23,8 @@ export interface HealthReply {
 export interface AnswerRequest {
   conversationId: string;
   content: string;
+  /** Conversation attachments sent with this message; shown on the user message. */
+  attachmentIds: string[];
 }
 
 /**

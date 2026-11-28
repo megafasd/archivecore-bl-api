@@ -13,6 +13,10 @@ export interface ContextHit {
   framePath?: string;
   /** Base64 keyframe(s) sent to the vision model alongside the text. */
   images?: string[];
+  /** What the user said about this file (artist, speaker, a correction). */
+  note?: string;
+  /** The user corrected this chunk's text. */
+  edited?: boolean;
 }
 
 export interface HistoryTurn {
@@ -38,6 +42,8 @@ export interface PromptInput {
 export interface NumberedHit extends ContextHit {
   /** Citation number shown to the model and the user, 1-based. */
   n: number;
+  /** Whether this excerpt carries its file's note (only the first one per file does). */
+  showNote: boolean;
 }
 
 export interface BuiltPrompt {
@@ -60,16 +66,32 @@ export function formatMs(ms: number): string {
   return hh > 0 ? `${hh}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
 }
 
-function hitHeader(hit: ContextHit, n: number): string {
+/**
+ * The excerpt's header line, plus what the user told us about it:
+ * "(transcript corrected by the user)" on an edited chunk, and the file's
+ * note on a second line when `showNote` is set.
+ */
+function hitHeader(hit: ContextHit, n: number, showNote = false): string {
   const when =
     hit.startMs >= 0
       ? ` @ ${formatMs(hit.startMs)}–${formatMs(hit.endMs)}`
       : '';
-  return `[${n}] ${hit.filename} (${hit.modality}${when})`;
+  const corrected = hit.edited
+    ? hit.modality === 'text'
+      ? ' (text corrected by the user)'
+      : ' (transcript corrected by the user)'
+    : '';
+  const header = `[${n}] ${hit.filename} (${hit.modality}${when})${corrected}`;
+  const note = showNote && hit.note?.trim() ? hit.note.trim() : '';
+  return note
+    ? `${header}\nNote from the user about this file: ${note}`
+    : header;
 }
 
 function contextBlock(hits: NumberedHit[]): string {
-  return hits.map((h) => `${hitHeader(h, h.n)}\n${h.content}`).join('\n\n');
+  return hits
+    .map((h) => `${hitHeader(h, h.n, h.showNote)}\n${h.content}`)
+    .join('\n\n');
 }
 
 /** Small models copy the [n] habit even with no excerpts; say so explicitly. */
@@ -113,16 +135,19 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
   const used: NumberedHit[] = [];
   const dropped: ContextHit[] = [];
   const contextIntro =
-    count(userMessage('', [{ ...emptyHit, n: 1 }])) -
+    count(userMessage('', [{ ...emptyHit, n: 1, showNote: false }])) -
     count(hitHeader(emptyHit, 1));
+  const notedFiles = new Set<string>();
   for (const hit of input.hits) {
     const n = used.length + 1;
+    const showNote = !!hit.note?.trim() && !notedFiles.has(hit.documentId);
     const cost =
-      count(`${hitHeader(hit, n)}\n${hit.content}\n\n`) +
+      count(`${hitHeader(hit, n, showNote)}\n${hit.content}\n\n`) +
       (hit.images?.length ?? 0) * tokensPerImage +
       (used.length === 0 ? contextIntro : 0);
     if (cost <= remaining) {
-      used.push({ ...hit, n });
+      used.push({ ...hit, n, showNote });
+      if (showNote) notedFiles.add(hit.documentId);
       remaining -= cost;
     } else {
       dropped.push(hit);

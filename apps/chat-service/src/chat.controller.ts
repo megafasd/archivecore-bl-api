@@ -46,6 +46,7 @@ export class ChatController implements ChatServiceController {
             req.conversationId,
             req.content,
             abort.signal,
+            req.attachmentIds ?? [],
           )) {
             if (subscriber.closed) break;
             subscriber.next(toGrpc(e));

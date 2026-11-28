@@ -20,6 +20,11 @@ import { toMessageView } from '@app/chat';
 import { ChatEvent } from '@app/contracts/chat';
 import { DocumentsService } from './documents.service';
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const isUuidList = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.every((x) => typeof x === 'string' && UUID.test(x));
+
 @Controller('conversations')
 export class ConversationsController {
   private readonly logger = new Logger(ConversationsController.name);
@@ -95,11 +100,14 @@ export class ConversationsController {
   @Post(':id/messages')
   async send(
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: { content?: string },
+    @Body() body: { content?: string; attachmentIds?: unknown },
     @Res() res: Response,
   ) {
     const content = body?.content?.trim();
     if (!content) throw new BadRequestException('content is required');
+    const attachmentIds: unknown = body?.attachmentIds ?? [];
+    if (!isUuidList(attachmentIds))
+      throw new BadRequestException('attachmentIds must be an array of UUIDs');
     await this.conversation.conversations.get({ id }); // 404 before the stream starts
 
     res.writeHead(200, {
@@ -113,7 +121,7 @@ export class ConversationsController {
       res.write(`event: ${event}\ndata: ${data}\n\n`);
 
     const subscription = this.chat.chat
-      .answer({ conversationId: id, content })
+      .answer({ conversationId: id, content, attachmentIds })
       .subscribe({
         next: (e: ChatEvent) => {
           if (e.retrievalJson) write('retrieval', e.retrievalJson);

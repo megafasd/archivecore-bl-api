@@ -61,6 +61,7 @@ message Message {
   int32 prompt_tokens = 6;
   int32 completion_tokens = 7;
   string created_at = 8;
+  string attachments_json = 9;  // JSON array of files sent with this message, opaque to this service
 }
 
 message AppendMessageRequest {
@@ -70,6 +71,7 @@ message AppendMessageRequest {
   string citations_json = 4;
   int32 prompt_tokens = 5;
   int32 completion_tokens = 6;
+  string attachments_json = 7;
 }
 
 message MessageList {

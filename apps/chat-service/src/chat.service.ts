@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { OllamaService } from '@app/ai';
 import {
   buildPrompt,
+  MessageAttachment,
   Citation,
   ContextHit,
   DoneView,
@@ -65,16 +66,22 @@ export class ChatService {
     conversationId: string,
     text: string,
     signal: AbortSignal,
+    attachmentIds: string[] = [],
   ): AsyncGenerator<AnswerEvent> {
     const { messages: past } =
       await this.conversation.conversations.listMessages({
         id: conversationId,
       });
+    const attachments = await this.resolveAttachments(
+      conversationId,
+      attachmentIds,
+    );
     await this.conversation.conversations.appendMessage({
       conversationId,
       role: 'user',
       content: text,
       citationsJson: '',
+      attachmentsJson: JSON.stringify(attachments),
       promptTokens: 0,
       completionTokens: 0,
     });
@@ -155,6 +162,7 @@ export class ChatService {
       role: 'assistant',
       content: answer,
       citationsJson: JSON.stringify(citations),
+      attachmentsJson: '',
       promptTokens: usage.promptTokens,
       completionTokens: usage.completionTokens,
     });
@@ -187,6 +195,33 @@ export class ChatService {
       } catch (e) {
         this.logger.warn(`keyframe ${h.framePath}: ${(e as Error).message}`);
         out.push(h);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The files sent with a message, for display on it. Ids that do not exist
+   * or belong to another conversation are ignored.
+   */
+  private async resolveAttachments(
+    conversationId: string,
+    ids: string[],
+  ): Promise<MessageAttachment[]> {
+    const out: MessageAttachment[] = [];
+    for (const id of [...new Set(ids)]) {
+      try {
+        const d = await this.knowledge.documents.get({ id });
+        if (d.conversationId !== conversationId) continue;
+        out.push({
+          documentId: d.id,
+          filename: d.filename,
+          modality: d.modality,
+        });
+      } catch {
+        this.logger.warn(
+          `attachment ${id} not found; not recorded on the message`,
+        );
       }
     }
     return out;
@@ -277,6 +312,8 @@ function toContextHit(h: SearchHit): ContextHit {
     endMs: c.endMs,
     similarity: h.similarity,
     framePath: c.framePath || undefined,
+    note: h.note,
+    edited: c.edited,
   };
 }
 

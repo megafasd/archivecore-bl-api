@@ -115,6 +115,64 @@ ${NO_CONTEXT_NOTE}`);
   });
 });
 
+describe('user corrections in the prompt', () => {
+  const song = (i: number, extra: Partial<ContextHit> = {}): ContextHit =>
+    hit(i, 20, {
+      documentId: 'song',
+      filename: 'band.mp3',
+      modality: 'audio',
+      startMs: i * 30_000,
+      endMs: (i + 1) * 30_000,
+      ...extra,
+    });
+
+  it("adds the file's note once, under its first excerpt", () => {
+    const note = 'Artist: Ivo Brandt';
+    const p = buildPrompt(
+      base({ hits: [song(0, { note }), song(1, { note }), hit(5)] }),
+    );
+    const user = p.messages.at(-1)!.content;
+    expect(
+      user.split(`Note from the user about this file: ${note}`),
+    ).toHaveLength(2);
+    expect(user).toMatch(
+      /\[1\] band\.mp3[^\n]*\nNote from the user about this file/,
+    );
+    expect(p.used.map((h) => h.showNote)).toEqual([true, false, false]);
+  });
+
+  it('marks corrected excerpts', () => {
+    const p = buildPrompt(
+      base({ hits: [song(0, { edited: true }), hit(5, 50, { edited: true })] }),
+    );
+    const user = p.messages.at(-1)!.content;
+    expect(user).toContain(
+      'band.mp3 (audio @ 0:00–0:30) (transcript corrected by the user)',
+    );
+    expect(user).toContain('file5.txt (text) (text corrected by the user)');
+  });
+
+  it('adds nothing for blank notes or unedited chunks', () => {
+    const p = buildPrompt(base({ hits: [song(0, { note: '  ' })] }));
+    const user = p.messages.at(-1)!.content;
+    expect(user).not.toContain('Note from the user');
+    expect(user).not.toContain('corrected');
+  });
+
+  it('counts the note against the budget', () => {
+    const longNote = 'word '.repeat(300);
+    const hits = Array.from({ length: 8 }, (_, i) =>
+      hit(i, 120, { note: longNote }),
+    );
+    const p = buildPrompt(base({ hits, budgetTokens: 2500 }));
+    const actualTokens = p.messages.reduce(
+      (s, m) => s + countTokens(m.content) + 4,
+      0,
+    );
+    expect(actualTokens).toBeLessThanOrEqual(2500);
+  });
+});
+
 describe('formatMs', () => {
   it('formats minutes and hours', () => {
     expect(formatMs(0)).toBe('0:00');

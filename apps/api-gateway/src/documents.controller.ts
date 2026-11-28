@@ -1,4 +1,6 @@
 import {
+  BadRequestException,
+  Body,
   Controller,
   Delete,
   Get,
@@ -6,6 +8,7 @@ import {
   MessageEvent,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   Sse,
@@ -58,6 +61,17 @@ export class DocumentsController {
   async chunks(@Param('id', ParseUUIDPipe) id: string) {
     const { chunks } = await this.knowledge.chunks.listByDocument({ id });
     return chunks.map(toChunkView);
+  }
+
+  /** Sets the user's note about the file (artist, speaker, a correction). Empty clears it. */
+  @Patch(':id')
+  updateNote(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: { note?: unknown },
+  ) {
+    if (typeof body?.note !== 'string')
+      throw new BadRequestException('note must be a string');
+    return this.knowledge.documents.updateNote({ id, note: body.note });
   }
 
   @Delete(':id')

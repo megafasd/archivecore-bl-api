@@ -43,6 +43,8 @@ export interface Document {
   chunkCount: number;
   /** ISO 8601 */
   createdAt: string;
+  /** the user's note about this file, empty if none */
+  note: string;
 }
 
 export interface CreateDocumentRequest {
@@ -60,6 +62,12 @@ export interface UpdateStatusRequest {
   error: string;
   /** only applied when > 0 */
   durationMs: number;
+}
+
+export interface UpdateNoteRequest {
+  id: string;
+  /** at most 500 characters; empty clears it */
+  note: string;
 }
 
 export interface ListDocumentsRequest {
@@ -106,6 +114,16 @@ export interface Chunk {
   embeddingDim: number;
   /** first few values, for the inspector */
   embeddingPreview: number[];
+  /** the user corrected this text */
+  edited: boolean;
+}
+
+export interface UpdateChunkRequest {
+  id: string;
+  content: string;
+  tokenCount: number;
+  /** embedding of the new content */
+  embedding: number[];
 }
 
 export interface ChunkList {
@@ -131,6 +149,8 @@ export interface SearchHit {
   /** 0 = not in the full-text candidates */
   textRank: number;
   rrfScore: number;
+  /** the document's note, so callers need no extra lookup */
+  note: string;
 }
 
 export interface SearchReply {
@@ -178,6 +198,10 @@ export interface DocumentServiceClient {
   /** Publishes document.deleted so file storage and running jobs can clean up. */
 
   delete(request: IdRequest): Observable<Empty>;
+
+  /** What the user knows about the file (artist, speaker, a correction); shown to the chat model. */
+
+  updateNote(request: UpdateNoteRequest): Observable<Document>;
 }
 
 export interface DocumentServiceController {
@@ -192,11 +216,15 @@ export interface DocumentServiceController {
   /** Publishes document.deleted so file storage and running jobs can clean up. */
 
   delete(request: IdRequest): Promise<Empty> | Observable<Empty> | Empty;
+
+  /** What the user knows about the file (artist, speaker, a correction); shown to the chat model. */
+
+  updateNote(request: UpdateNoteRequest): Promise<Document> | Observable<Document> | Document;
 }
 
 export function DocumentServiceControllerMethods() {
   return function (constructor: Function) {
-    const grpcMethods: string[] = ["create", "updateStatus", "get", "list", "delete"];
+    const grpcMethods: string[] = ["create", "updateStatus", "get", "list", "delete", "updateNote"];
     for (const method of grpcMethods) {
       const descriptor: any = Reflect.getOwnPropertyDescriptor(constructor.prototype, method);
       GrpcMethod("DocumentService", method)(constructor.prototype[method], method, descriptor);
@@ -221,6 +249,10 @@ export interface ChunkServiceClient {
   get(request: IdRequest): Observable<Chunk>;
 
   search(request: SearchRequest): Observable<SearchReply>;
+
+  /** Replaces a chunk's text with the user's correction (re-embedded by the caller) and marks it edited. */
+
+  updateContent(request: UpdateChunkRequest): Observable<Chunk>;
 }
 
 export interface ChunkServiceController {
@@ -233,11 +265,15 @@ export interface ChunkServiceController {
   get(request: IdRequest): Promise<Chunk> | Observable<Chunk> | Chunk;
 
   search(request: SearchRequest): Promise<SearchReply> | Observable<SearchReply> | SearchReply;
+
+  /** Replaces a chunk's text with the user's correction (re-embedded by the caller) and marks it edited. */
+
+  updateContent(request: UpdateChunkRequest): Promise<Chunk> | Observable<Chunk> | Chunk;
 }
 
 export function ChunkServiceControllerMethods() {
   return function (constructor: Function) {
-    const grpcMethods: string[] = ["insertBatch", "listByDocument", "get", "search"];
+    const grpcMethods: string[] = ["insertBatch", "listByDocument", "get", "search", "updateContent"];
     for (const method of grpcMethods) {
       const descriptor: any = Reflect.getOwnPropertyDescriptor(constructor.prototype, method);
       GrpcMethod("ChunkService", method)(constructor.prototype[method], method, descriptor);

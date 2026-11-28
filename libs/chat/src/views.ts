@@ -31,6 +31,13 @@ export interface RetrievalView {
   historyTurns: number;
 }
 
+/** A file sent with a user message (messages.attachments). */
+export interface MessageAttachment {
+  documentId: string;
+  filename: string;
+  modality: string;
+}
+
 /** Stored with each assistant message (messages.citations). */
 export interface Citation {
   n: number;
@@ -65,6 +72,7 @@ export function toMessageView(m: Message) {
     role: m.role,
     content: m.content,
     citations: JSON.parse(m.citationsJson || '[]') as Citation[],
+    attachments: JSON.parse(m.attachmentsJson || '[]') as MessageAttachment[],
     promptTokens: m.promptTokens,
     completionTokens: m.completionTokens,
     createdAt: m.createdAt,

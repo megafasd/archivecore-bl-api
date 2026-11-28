@@ -53,6 +53,8 @@ export interface Message {
   promptTokens: number;
   completionTokens: number;
   createdAt: string;
+  /** JSON array of files sent with this message, opaque to this service */
+  attachmentsJson: string;
 }
 
 export interface AppendMessageRequest {
@@ -62,6 +64,7 @@ export interface AppendMessageRequest {
   citationsJson: string;
   promptTokens: number;
   completionTokens: number;
+  attachmentsJson: string;
 }
 
 export interface MessageList {

@@ -31,6 +31,8 @@ service DocumentService {
   rpc List(ListDocumentsRequest) returns (DocumentList);
   // Publishes document.deleted so file storage and running jobs can clean up.
   rpc Delete(IdRequest) returns (Empty);
+  // What the user knows about the file (artist, speaker, a correction); shown to the chat model.
+  rpc UpdateNote(UpdateNoteRequest) returns (Document);
 }
 
 message Document {
@@ -46,6 +48,7 @@ message Document {
   int64 size_bytes = 10;
   int32 chunk_count = 11;
   string created_at = 12;      // ISO 8601
+  string note = 13;            // the user's note about this file, empty if none
 }
 
 message CreateDocumentRequest {
@@ -64,6 +67,11 @@ message UpdateStatusRequest {
   int64 duration_ms = 4;  // only applied when > 0
 }
 
+message UpdateNoteRequest {
+  string id = 1;
+  string note = 2;  // at most 500 characters; empty clears it
+}
+
 message ListDocumentsRequest {
   string scope = 1;            // empty = any
   string conversation_id = 2;  // empty = any
@@ -80,6 +88,8 @@ service ChunkService {
   rpc ListByDocument(IdRequest) returns (ChunkList);
   rpc Get(IdRequest) returns (Chunk);
   rpc Search(SearchRequest) returns (SearchReply);
+  // Replaces a chunk's text with the user's correction (re-embedded by the caller) and marks it edited.
+  rpc UpdateContent(UpdateChunkRequest) returns (Chunk);
 }
 
 message ChunkInput {
@@ -112,6 +122,14 @@ message Chunk {
   string frame_path = 8;
   int32 embedding_dim = 9;
   repeated float embedding_preview = 10;  // first few values, for the inspector
+  bool edited = 11;                       // the user corrected this text
+}
+
+message UpdateChunkRequest {
+  string id = 1;
+  string content = 2;
+  int32 token_count = 3;
+  repeated float embedding = 4;  // embedding of the new content
 }
 
 message ChunkList {
@@ -133,6 +151,7 @@ message SearchHit {
   int32 vector_rank = 5; // 0 = not in the vector candidates
   int32 text_rank = 6;   // 0 = not in the full-text candidates
   float rrf_score = 7;
+  string note = 8;       // the document's note, so callers need no extra lookup
 }
 
 message SearchReply {
