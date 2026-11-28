@@ -1,0 +1,59 @@
+import { resolve } from 'node:path';
+
+/** All runtime settings, read once from the environment. Model names are never hard-coded elsewhere. */
+export interface AppConfig {
+  port: number;
+  corsOrigin: string;
+  serviceLayerUrl: string;
+  storageDir: string;
+  maxUploadBytes: number;
+
+  ollamaUrl: string;
+  embedModel: string;
+  embedDim: number;
+  chatModel: string;
+  numCtx: number;
+  /** How long Ollama keeps a model in VRAM after a call. Short, so Whisper and the vision model do not overlap. */
+  keepAlive: string;
+
+  whisperUrl: string;
+  whisperModel: string;
+
+  chunkTokens: number;
+  chunkOverlap: number;
+  topK: number;
+  minSimilarity: number;
+  answerReserveTokens: number;
+}
+
+const num = (v: string | undefined, fallback: number) =>
+  v === undefined || v === '' ? fallback : Number(v);
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  return {
+    port: num(env.PORT, 3000),
+    corsOrigin: env.CORS_ORIGIN ?? '*',
+    serviceLayerUrl: env.SERVICE_LAYER_URL ?? 'localhost:50051',
+    storageDir: resolve(env.STORAGE_DIR ?? './storage'),
+    maxUploadBytes: num(env.MAX_UPLOAD_MB, 500) * 1024 * 1024,
+
+    ollamaUrl: (env.OLLAMA_URL ?? 'http://localhost:11434').replace(/\/$/, ''),
+    embedModel: env.EMBED_MODEL ?? 'qwen3-embedding:0.6b',
+    embedDim: num(env.EMBED_DIM, 1024),
+    chatModel: env.CHAT_MODEL ?? 'qwen3.5:4b',
+    numCtx: num(env.OLLAMA_NUM_CTX, 8192),
+    keepAlive: env.OLLAMA_KEEP_ALIVE ?? '2m',
+
+    whisperUrl: (env.WHISPER_URL ?? 'http://localhost:8000').replace(/\/$/, ''),
+    whisperModel:
+      env.WHISPER_MODEL ?? 'deepdml/faster-whisper-large-v3-turbo-ct2',
+
+    chunkTokens: num(env.CHUNK_TOKENS, 400),
+    chunkOverlap: num(env.CHUNK_OVERLAP, 60),
+    topK: num(env.RAG_TOP_K, 6),
+    minSimilarity: num(env.RAG_MIN_SIMILARITY, 0.45),
+    answerReserveTokens: num(env.ANSWER_RESERVE_TOKENS, 1024),
+  };
+}
+
+export const APP_CONFIG = Symbol('APP_CONFIG');
