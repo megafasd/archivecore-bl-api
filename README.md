@@ -1,28 +1,48 @@
 # business-layer
 
-NestJS HTTP API of the RAG chatbot. It owns orchestration: uploads, ingestion pipelines, model calls (Ollama, Whisper), prompt assembly and streaming. It never touches the database directly; all data goes through the Service Layer over gRPC.
+The orchestration microservices of the RAG chatbot: a Nest monorepo with three apps. None of them touches a database; all data goes to the service layer over gRPC.
 
 ```
-Flutter web ──HTTP/SSE──> business-layer ──gRPC──> service-layer ──SQL──> Postgres + pgvector
-                             ├── Ollama   (embeddings, chat, vision)
-                             └── Whisper  (speech-to-text)
+Flutter web ──HTTP/SSE──▶ api-gateway ──gRPC stream──▶ chat-service ──▶ Ollama
+                              │ BullMQ (Redis)              │
+                              ▼                             │
+                        ingestion-worker ──▶ Ollama, Whisper, ffmpeg
+                              │ gRPC                        │ gRPC
+                              ▼                             ▼
+                 knowledge-service, conversation-service (../service-layer)
 ```
 
-## Endpoints
+| App | Port | Does |
+|---|---|---|
+| [`api-gateway`](apps/api-gateway/src) | 3000 (HTTP) | The public API below. Saves uploads to the shared volume and queues them; relays chat and ingestion progress as SSE; serves media and keyframes; aggregates `/health` |
+| [`ingestion-worker`](apps/ingestion-worker/src) | none | Consumes the BullMQ `ingest` queue, one job at a time (one GPU): extract, transcribe, caption, chunk, embed, store |
+| [`chat-service`](apps/chat-service/src) | 50053 (gRPC) | The RAG loop; `ChatService.Answer` streams retrieval, tokens and the saved message |
+
+Shared libraries:
+
+| Library | Contents |
+|---|---|
+| [`libs/common`](libs/common/src) | Config, gRPC clients for each service, the Redis event bus, the queue definition, storage paths, token counting |
+| [`libs/ai`](libs/ai/src) | Ollama (embeddings, chat, vision captions), Whisper, ffmpeg |
+| [`libs/ingestion`](libs/ingestion/src) | Text extraction, chunkers, video scene planning |
+| [`libs/chat`](libs/chat/src) | Prompt building with a token budget; the view models sent to the browser |
+| [`libs/contracts`](libs/contracts/src) | Generated from `proto/` |
+
+## Endpoints (api-gateway)
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/health` | Postgres (via gRPC), Ollama and Whisper reachability, active models and RAG settings |
+| GET | `/health` | Every service: knowledge, conversation, chat (with Ollama), ingestion workers and queue, Whisper |
 | POST | `/documents` | Upload to the shared library (multipart `file`) |
 | GET | `/documents` | List library documents |
 | GET | `/documents/:id` | One document with its pipeline status |
 | GET | `/documents/:id/chunks` | Chunk inspector: text, token count, timestamps, first embedding values |
 | GET | `/documents/:id/events` | SSE: pipeline stage changes until `ready` or `failed` |
-| DELETE | `/documents/:id` | Delete a document, its chunks and files |
+| DELETE | `/documents/:id` | Delete a document; its files are removed through `document.deleted` |
 | GET | `/media/:id` | Original file, Range-enabled for audio/video seeking |
 | GET | `/frames/:chunkId` | Keyframe image of a video chunk |
 | POST/GET | `/conversations` | Create / list conversations |
-| GET/DELETE | `/conversations/:id` | Get / delete (cascades to messages and attachments) |
+| GET/DELETE | `/conversations/:id` | Get / delete (messages go with it; attachments through `conversation.deleted`) |
 | GET | `/conversations/:id/messages` | History with citations and token usage |
 | POST | `/conversations/:id/messages` | Send a message; the answer streams back as SSE |
 | GET/POST | `/conversations/:id/attachments` | Files searchable only inside this conversation |
@@ -36,35 +56,51 @@ Flutter web ──HTTP/SSE──> business-layer ──gRPC──> service-layer
 3. `done`: the saved message with citations, plus Ollama's real `promptTokens` / `completionTokens` and our estimate
 4. `error`: if anything fails mid-stream
 
+Each event is one message of the `ChatService.Answer` gRPC stream ([`proto/chat.proto`](proto/chat.proto)). Closing the HTTP request cancels the gRPC call, and chat-service aborts generation.
+
+## Messaging
+
+| Name | Kind | Direction |
+|---|---|---|
+| `ingest` | BullMQ queue (key prefix `rag`) | api-gateway → ingestion-worker; durable, survives worker restarts |
+| `document.progress` | Redis event | ingestion-worker → api-gateway (SSE) |
+| `document.deleted` | Redis event | knowledge-service → api-gateway (remove files), ingestion-worker (cancel) |
+
 ## How it works
 
-**Ingestion** ([ingestion.service.ts](src/ingestion/ingestion.service.ts)): one job at a time (the GPU is shared), status persisted at every stage so the UI and a restarted process both know where a job stands.
+**Ingestion** ([ingestion.pipeline.ts](apps/ingestion-worker/src/ingestion.pipeline.ts)):
 
-- Text (`.txt`, `.md`, `.pdf`): extract, then [recursive token-aware chunking](src/ingestion/chunker.ts) to about 400 tokens with 60 tokens of overlap, embed, store.
-- Audio: ffmpeg to 16 kHz mono, Whisper with segment timestamps, then [segments packed into windows](src/ingestion/segment-chunker.ts) of at most 400 tokens and 30 seconds.
-- Video: [scene-change keyframes](src/ingestion/video-scenes.ts) (adaptive threshold, one per 30 s at least, 40 at most), Whisper on the audio track, a vision caption per keyframe including on-screen text, then one `Speech: … / On screen: …` chunk per scene with its time range and keyframe. The keyframes of the best video hits are sent to the vision model when answering.
+- Text (`.txt`, `.md`, `.pdf`): extract, then [recursive token-aware chunking](libs/ingestion/src/chunker.ts) to about 400 tokens with 60 tokens of overlap, embed, store.
+- Audio: ffmpeg to 16 kHz mono, Whisper with segment timestamps, then [segments packed into windows](libs/ingestion/src/segment-chunker.ts) of at most 400 tokens and 30 seconds.
+- Video: [scene-change keyframes](libs/ingestion/src/video-scenes.ts) (adaptive threshold, at least one per 30 s, at most 40), Whisper on the audio track, a vision caption per keyframe including on-screen text, then one `Speech: … / On screen: …` chunk per scene with its time range and keyframe.
 
-ffmpeg ships in the Docker image; run audio and video ingestion through `../infra` compose.
-
-**Chat** ([chat.service.ts](src/chat/chat.service.ts)):
+**Chat** ([chat.service.ts](apps/chat-service/src/chat.service.ts)):
 
 1. Condense follow-ups into a standalone query.
 2. Embed it with a query instruction (qwen3-embedding is instruction-aware; documents are embedded without one).
-3. Hybrid search in the Service Layer: library plus this conversation's attachments.
+3. Hybrid search in knowledge-service: library plus this conversation's attachments.
 4. Drop hits under `RAG_MIN_SIMILARITY`; if none remain, the model answers without context.
-5. [Build the prompt within a token budget](src/chat/prompt-builder.ts): `num_ctx` minus room for the answer, with a share reserved for history.
-6. Stream from Ollama and persist the answer with citations and real token counts.
+5. [Build the prompt within a token budget](libs/chat/src/prompt-builder.ts): `num_ctx` minus room for the answer, with a share reserved for history. Keyframes of the best video hits are attached as images.
+6. Stream from Ollama and persist the answer in conversation-service with citations and real token counts.
 
 **Tokens**: `gpt-tokenizer` gives approximate counts for chunk sizing and budgeting (Ollama has no tokenize endpoint). The real counts come from Ollama's `prompt_eval_count` and `eval_count`.
 
-## Run
+## Run locally
+
+The service layer, Redis, Ollama and Whisper must be running (see `../infra`). ffmpeg is only in the ingestion-worker Docker image, so run audio and video through compose.
 
 ```
-cp .env.example .env      # Service Layer, Ollama and Whisper must be reachable
+cp .env.example .env
 npm install
-npm run build && node dist/main.js
-npm test                  # chunker and prompt-budget unit tests
+npm run build
+npm run start:chat-service        # each in its own shell
+npm run start:ingestion-worker
+npm run start:api-gateway
+npm test                          # chunkers, scene planning, prompt budget
 node scripts/e2e.mjs <library-file> <attachment-file>
+node scripts/ask.mjs "question" ...
 ```
 
-The gRPC contract lives in `../service-layer/proto`. After changing it, run `npm run proto:sync` here.
+Docker: one image per app, `docker build --build-arg APP=api-gateway .`
+
+`knowledge.proto` and `conversation.proto` are owned by `../service-layer`; after they change, run `npm run proto:sync` here. `chat.proto` is owned here.

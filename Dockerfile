@@ -1,26 +1,33 @@
+# One image per business service:
+#   docker build --build-arg APP=api-gateway|ingestion-worker|chat-service .
+ARG APP=api-gateway
+
 # --- build ---
 FROM node:24-bookworm-slim AS build
+ARG APP
 WORKDIR /app
 COPY package*.json ./
 # Generated gRPC types are committed, so no install scripts (protoc download) are needed.
 RUN npm ci --ignore-scripts
 COPY . .
-RUN npm run build
+RUN npx nest build ${APP}
 
 # --- runtime ---
 FROM node:24-bookworm-slim
-# ffmpeg/ffprobe: audio normalisation, video demuxing and keyframe extraction.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg \
- && rm -rf /var/lib/apt/lists/*
+ARG APP
+ENV APP=${APP} NODE_ENV=production STORAGE_DIR=/data
+# ffmpeg/ffprobe only where media is processed.
+RUN if [ "$APP" = "ingestion-worker" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
 WORKDIR /app
-ENV NODE_ENV=production STORAGE_DIR=/data
 COPY package*.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
-COPY --from=build /app/dist ./dist
+COPY --from=build /app/dist/apps/${APP} ./dist
 COPY proto ./proto
 RUN mkdir -p /data && chown node:node /data
 VOLUME /data
-EXPOSE 3000
 USER node
-CMD ["node", "dist/main.js"]
+# exec: node becomes PID 1 and receives SIGTERM, so shutdown hooks run (the worker releases its job).
+CMD ["sh", "-c", "exec node dist/apps/$APP/src/main.js"]

@@ -6,30 +6,32 @@
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
-    "build": "nest build",
-    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
-    "start": "nest start",
-    "start:dev": "nest start --watch",
-    "start:debug": "nest start --debug --watch",
-    "start:prod": "node dist/main",
-    "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
+    "build": "nest build api-gateway && nest build ingestion-worker && nest build chat-service",
+    "format": "prettier --write \"apps/**/*.ts\" \"libs/**/*.ts\"",
+    "lint": "eslint \"{apps,libs}/**/*.ts\" --fix",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "proto:sync": "node scripts/proto-sync.mjs",
-    "proto:gen": "node scripts/proto-gen.mjs"
+    "proto:gen": "node scripts/proto-gen.mjs",
+    "start:api-gateway": "node dist/apps/api-gateway/apps/api-gateway/src/main.js",
+    "start:ingestion-worker": "node dist/apps/ingestion-worker/apps/ingestion-worker/src/main.js",
+    "start:chat-service": "node dist/apps/chat-service/apps/chat-service/src/main.js"
   },
   "dependencies": {
     "@grpc/grpc-js": "^1.14.7",
     "@grpc/proto-loader": "^0.8.1",
+    "@nestjs/bullmq": "^11.0.5",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.4",
     "@nestjs/core": "^11.0.1",
     "@nestjs/microservices": "^11.2.12",
     "@nestjs/platform-express": "^11.0.1",
+    "bullmq": "^6.7.10",
     "dotenv": "^18.0.10",
     "gpt-tokenizer": "^4.1.2",
+    "ioredis": "^6.1.0",
     "pdf-parse": "^2.4.5",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1"
@@ -68,7 +70,7 @@
       "json",
       "ts"
     ],
-    "rootDir": "src",
+    "rootDir": ".",
     "testRegex": ".*\\.spec\\.ts$",
     "transform": {
       "^.+\\.(t|j)s$": "ts-jest"
@@ -76,7 +78,18 @@
     "collectCoverageFrom": [
       "**/*.(t|j)s"
     ],
-    "coverageDirectory": "../coverage",
-    "testEnvironment": "node"
+    "coverageDirectory": "./coverage",
+    "testEnvironment": "node",
+    "roots": [
+      "<rootDir>/apps/",
+      "<rootDir>/libs/"
+    ],
+    "moduleNameMapper": {
+      "^@app/common(|/.*)$": "<rootDir>/libs/common/src/$1",
+      "^@app/ai(|/.*)$": "<rootDir>/libs/ai/src/$1",
+      "^@app/ingestion(|/.*)$": "<rootDir>/libs/ingestion/src/$1",
+      "^@app/chat(|/.*)$": "<rootDir>/libs/chat/src/$1",
+      "^@app/contracts/(.*)$": "<rootDir>/libs/contracts/src/$1"
+    }
   }
 }

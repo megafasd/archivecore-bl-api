@@ -22,7 +22,7 @@ const plugin = join(
   isWin ? 'protoc-gen-ts_proto.cmd' : 'protoc-gen-ts_proto',
 );
 const protoDir = join(root, 'proto');
-const outDir = join(root, 'src', 'generated');
+const outDir = join(root, 'libs', 'contracts', 'src');
 const files = readdirSync(protoDir).filter((f) => f.endsWith('.proto'));
 
 mkdirSync(outDir, { recursive: true });
@@ -37,4 +37,4 @@ execFileSync(
   ],
   { stdio: 'inherit' },
 );
-console.log(`Generated ${files.join(', ')} -> src/generated`);
+console.log(`Generated ${files.join(', ')} -> libs/contracts/src`);
