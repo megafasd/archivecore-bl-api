@@ -24,10 +24,12 @@ import {
 import type { DocumentProgressEvent } from '@app/common';
 import { Document } from '@app/contracts/knowledge';
 import {
+  chunkConfidence,
   chunkSegments,
   chunkText,
   deliveryApplies,
   deliveryBaseline,
+  describeConfidence,
   describeDelivery,
   extractText,
   LoudnessSample,
@@ -66,8 +68,8 @@ interface MediaDraft {
   framePath: string;
 }
 
-/** Room left in media chunks for the Delivery and Tone lines. */
-const ANNOTATION_RESERVE_TOKENS = 50;
+/** Room left in media chunks for the Transcript, Delivery and Tone lines. */
+const ANNOTATION_RESERVE_TOKENS = 70;
 
 const wordCount = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
@@ -180,17 +182,20 @@ export class IngestionPipeline {
     return this.annotate(doc, drafts, speech, durationMs);
   }
 
-  /** Tokens kept free in media chunks for the Delivery/Tone lines. */
+  /** Tokens kept free in media chunks for the Transcript/Delivery/Tone lines. */
   private annotationReserve(): number {
-    return this.config.deliveryEnabled || this.config.sentimentEnabled
+    return this.config.deliveryEnabled ||
+      this.config.sentimentEnabled ||
+      this.config.whisperLowConfidence > 0
       ? ANNOTATION_RESERVE_TOKENS
       : 0;
   }
 
   /**
-   * Adds how each media chunk was said (Delivery, measured from word timings
-   * and loudness) and what it expresses (Tone, from the transcript text), then
-   * renders the final chunk text. Lines appear only when something stands out.
+   * Adds how sure the transcript is (Transcript, from Whisper's confidence),
+   * how each media chunk was said (Delivery, from word timings and loudness)
+   * and what it expresses (Tone, from the transcript text), then renders the
+   * final chunk text. Lines appear only when something stands out.
    */
   private async annotate(
     doc: Document,
@@ -208,6 +213,14 @@ export class IngestionPipeline {
         `${doc.filename}: ${wpm} words/min, below ${MIN_WORDS_PER_MINUTE}; no delivery notes`,
       );
     }
+    const confidence = drafts.map((d) =>
+      d.speech
+        ? describeConfidence(
+            chunkConfidence(speech.segments, d.startMs, d.endMs),
+            this.config.whisperLowConfidence,
+          )
+        : '',
+    );
     const baseline = deliveryBaseline(speech.words, speech.loudness);
     const delivery = drafts.map((d) =>
       withDelivery && d.speech
@@ -246,7 +259,7 @@ export class IngestionPipeline {
     }
 
     return drafts.map((d, i) => {
-      const notes = [delivery[i], tones[i]].filter(Boolean);
+      const notes = [confidence[i], delivery[i], tones[i]].filter(Boolean);
       const content =
         d.visual === null
           ? [d.speech, ...notes].join('\n')

@@ -3,6 +3,7 @@ import { openAsBlob } from 'node:fs';
 import { basename } from 'node:path';
 import { APP_CONFIG, type AppConfig } from '@app/common';
 import {
+  confidenceFromLogprob,
   DroppedSegment,
   dropWordsIn,
   filterHallucinations,
@@ -18,6 +19,8 @@ interface VerboseTranscription {
     start: number;
     end: number;
     text: string;
+    /** Mean log-probability of the decoded tokens (per 30 s window on this server). */
+    avg_logprob?: number;
     /** The segment's own words (present when word timestamps are requested). */
     words?: RawWord[] | null;
   }[];
@@ -87,10 +90,12 @@ export class WhisperService {
     // segment's reported start, so removing words by time range misses some.)
     const wordsOf = new Map<TimedSegment, TimedWord[]>();
     const segments = (body.segments ?? []).map((s) => {
-      const segment = {
+      // no_speech_prob is not read: it was 0 even on pure noise.
+      const segment: TimedSegment = {
         text: s.text.trim(),
         startMs: Math.round(s.start * 1000),
         endMs: Math.round(s.end * 1000),
+        confidence: confidenceFromLogprob(s.avg_logprob),
       };
       if (s.words) wordsOf.set(segment, s.words.map(toWord));
       return segment;

@@ -6,6 +6,8 @@ export interface TimedSegment {
   text: string;
   startMs: number;
   endMs: number;
+  /** Whisper's confidence in this text, 0..1 (exp of avg_logprob), when known. */
+  confidence?: number;
 }
 
 export interface TimedChunk {
