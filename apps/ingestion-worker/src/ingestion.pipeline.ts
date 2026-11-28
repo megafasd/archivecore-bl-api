@@ -393,6 +393,20 @@ export class IngestionPipeline {
       message: 'Running Whisper',
     });
     const t = await this.whisper.transcribe(wav);
+    if (t.dropped.length > 0) {
+      for (const d of t.dropped) {
+        this.logger.warn(
+          `${doc.filename}: dropped ${d.reason} segment ` +
+            `${(d.segment.startMs / 1000).toFixed(1)}-${(d.segment.endMs / 1000).toFixed(1)}s ` +
+            `"${d.segment.text.slice(0, 60)}"`,
+        );
+      }
+      this.progress({
+        documentId: doc.id,
+        status: 'transcribing',
+        message: `Removed ${t.dropped.length} unreliable segment${t.dropped.length === 1 ? '' : 's'}`,
+      });
+    }
     return { segments: t.segments, words: t.words, loudness };
   }
 

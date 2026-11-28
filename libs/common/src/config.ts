@@ -26,6 +26,8 @@ export interface AppConfig {
   whisperModel: string;
   /** Names and jargon Whisper should spell right (sent as prompt and hotwords). */
   whisperPrompt: string;
+  /** Drop segments Whisper invented over noise (looping, repeated, or timed after the end). */
+  whisperFilterHallucinations: boolean;
 
   /** Add "Delivery:" lines (rate, pauses, loudness) to audio/video chunks. */
   deliveryEnabled: boolean;
@@ -79,6 +81,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     whisperModel:
       env.WHISPER_MODEL ?? 'deepdml/faster-whisper-large-v3-turbo-ct2',
     whisperPrompt: (env.WHISPER_PROMPT ?? '').trim(),
+    whisperFilterHallucinations: flag(env.WHISPER_FILTER_HALLUCINATIONS, true),
 
     deliveryEnabled: flag(env.DELIVERY_ENABLED, true),
     sentimentEnabled: flag(env.SENTIMENT_ENABLED, true),

@@ -2,15 +2,39 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { openAsBlob } from 'node:fs';
 import { basename } from 'node:path';
 import { APP_CONFIG, type AppConfig } from '@app/common';
-import { TimedSegment, TimedWord } from '@app/ingestion';
+import {
+  DroppedSegment,
+  dropWordsIn,
+  filterHallucinations,
+  TimedSegment,
+  TimedWord,
+} from '@app/ingestion';
 
 interface VerboseTranscription {
   text: string;
   language?: string;
   duration?: number;
-  segments?: { start: number; end: number; text: string }[];
-  words?: { start: number; end: number; word: string }[];
+  segments?: {
+    start: number;
+    end: number;
+    text: string;
+    /** The segment's own words (present when word timestamps are requested). */
+    words?: RawWord[] | null;
+  }[];
+  words?: RawWord[];
 }
+
+interface RawWord {
+  start: number;
+  end: number;
+  word: string;
+}
+
+const toWord = (w: RawWord): TimedWord => ({
+  text: w.word.trim(),
+  startMs: Math.round(w.start * 1000),
+  endMs: Math.round(w.end * 1000),
+});
 
 export interface Transcript {
   segments: TimedSegment[];
@@ -18,6 +42,8 @@ export interface Transcript {
   words: TimedWord[];
   language: string;
   durationMs: number;
+  /** Segments removed as hallucinations (repeated or looping text, or timed after the end). */
+  dropped: DroppedSegment[];
 }
 
 /**
@@ -56,21 +82,44 @@ export class WhisperService {
     if (!res.ok) throw new Error(`Whisper: ${res.status} ${await res.text()}`);
     const body = (await res.json()) as VerboseTranscription;
 
-    const segments = (body.segments ?? []).map((s) => ({
-      text: s.text.trim(),
-      startMs: Math.round(s.start * 1000),
-      endMs: Math.round(s.end * 1000),
-    }));
-    const words = (body.words ?? []).map((w) => ({
-      text: w.word.trim(),
-      startMs: Math.round(w.start * 1000),
-      endMs: Math.round(w.end * 1000),
-    }));
+    // Each segment remembers its own words, so dropping a segment drops exactly
+    // its words. (Whisper can time an invented segment's words before the
+    // segment's reported start, so removing words by time range misses some.)
+    const wordsOf = new Map<TimedSegment, TimedWord[]>();
+    const segments = (body.segments ?? []).map((s) => {
+      const segment = {
+        text: s.text.trim(),
+        startMs: Math.round(s.start * 1000),
+        endMs: Math.round(s.end * 1000),
+      };
+      if (s.words) wordsOf.set(segment, s.words.map(toWord));
+      return segment;
+    });
+    const words = (body.words ?? []).map(toWord);
+    const keptWords = (kept: TimedSegment[], dropped: DroppedSegment[]) =>
+      wordsOf.size > 0
+        ? kept.flatMap((s) => wordsOf.get(s) ?? [])
+        : dropWordsIn(words, dropped);
+    // Whisper's reported duration is the real audio length, even when its
+    // invented segments carry timestamps past it.
+    const durationMs = Math.round((body.duration ?? 0) * 1000);
+
+    if (!this.config.whisperFilterHallucinations) {
+      return {
+        segments,
+        words,
+        language: body.language ?? '',
+        durationMs,
+        dropped: [],
+      };
+    }
+    const { kept, dropped } = filterHallucinations(segments, durationMs);
     return {
-      segments,
-      words,
+      segments: kept,
+      words: keptWords(kept, dropped),
       language: body.language ?? '',
-      durationMs: Math.round((body.duration ?? 0) * 1000),
+      durationMs,
+      dropped,
     };
   }
 
