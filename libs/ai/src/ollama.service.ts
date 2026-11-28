@@ -27,6 +27,49 @@ interface OllamaChatChunk {
 
 const EMBED_BATCH = 16;
 
+export const SENTIMENTS = ['positive', 'neutral', 'negative', 'mixed'] as const;
+export const EMOTIONS = [
+  'none',
+  'calm',
+  'happy',
+  'excited',
+  'grateful',
+  'confident',
+  'frustrated',
+  'angry',
+  'sad',
+  'worried',
+  'confused',
+  'surprised',
+] as const;
+export type Sentiment = (typeof SENTIMENTS)[number];
+export type Emotion = (typeof EMOTIONS)[number];
+export interface Tone {
+  sentiment: Sentiment;
+  emotion: Emotion;
+}
+
+const TONE_SCHEMA = {
+  type: 'object',
+  properties: {
+    sentiment: { type: 'string', enum: SENTIMENTS },
+    emotion: { type: 'string', enum: EMOTIONS },
+  },
+  required: ['sentiment', 'emotion'],
+};
+
+/**
+ * The "Tone:" line for a chunk, or '' when the passage is unremarkable
+ * (neutral with no emotion, or merely calm), so it adds nothing to the index.
+ */
+export function describeTone(tone: Tone): string {
+  const quiet = tone.emotion === 'none' || tone.emotion === 'calm';
+  if (tone.sentiment === 'neutral' && quiet) return '';
+  return quiet
+    ? `Tone: ${tone.sentiment}`
+    : `Tone: ${tone.sentiment}, ${tone.emotion}`;
+}
+
 /**
  * qwen3-embedding is instruction-aware: queries get a task prefix, documents are
  * embedded as-is. Asymmetric embedding like this measurably improves retrieval.
@@ -91,7 +134,12 @@ export class OllamaService implements OnApplicationBootstrap {
   /** One-shot completion with thinking off, for short utility prompts (query condensing, captions). */
   async complete(
     messages: ChatMessage[],
-    options: { maxTokens?: number; temperature?: number } = {},
+    options: {
+      maxTokens?: number;
+      temperature?: number;
+      /** JSON schema the reply must follow (Ollama structured output). */
+      format?: object;
+    } = {},
   ): Promise<string> {
     const r = await this.request<OllamaChatChunk>('/api/chat', {
       model: this.config.chatModel,
@@ -99,6 +147,7 @@ export class OllamaService implements OnApplicationBootstrap {
       stream: false,
       think: false,
       keep_alive: this.config.keepAlive,
+      ...(options.format ? { format: options.format } : {}),
       options: {
         num_ctx: this.config.numCtx,
         num_predict: options.maxTokens ?? 256,
@@ -106,6 +155,34 @@ export class OllamaService implements OnApplicationBootstrap {
       },
     });
     return (r.message?.content ?? '').trim();
+  }
+
+  /**
+   * Sentiment and dominant emotion of a passage, from its words alone (the
+   * audio is not analysed). Structured output keeps the answer to the enums.
+   */
+  async tone(text: string): Promise<Tone> {
+    const reply = await this.complete(
+      [
+        {
+          role: 'system',
+          content:
+            'Classify the tone of a transcribed passage. Judge only what the words express. ' +
+            'Use "neutral" and "none" unless the feeling is clear.',
+        },
+        { role: 'user', content: text.slice(0, 4000) },
+      ],
+      { maxTokens: 40, temperature: 0, format: TONE_SCHEMA },
+    );
+    const parsed = JSON.parse(reply) as Partial<Tone>;
+    return {
+      sentiment: SENTIMENTS.includes(parsed.sentiment as Sentiment)
+        ? (parsed.sentiment as Sentiment)
+        : 'neutral',
+      emotion: EMOTIONS.includes(parsed.emotion as Emotion)
+        ? (parsed.emotion as Emotion)
+        : 'none',
+    };
   }
 
   /**

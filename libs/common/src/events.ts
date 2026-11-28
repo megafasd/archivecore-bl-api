@@ -73,7 +73,10 @@ export const INGEST_QUEUE = 'ingest';
  * BullMQ settings shared by producer and consumer. The key prefix keeps this
  * app's queue apart from any other BullMQ app on the same Redis.
  */
-export const bullOptions = () => ({ connection: redisConnection(), prefix: 'rag' });
+export const bullOptions = () => ({
+  connection: redisConnection(),
+  prefix: 'rag',
+});
 
 export interface IngestJob {
   documentId: string;

@@ -35,6 +35,7 @@ Some questions arrive with numbered excerpts retrieved from the user's uploaded 
 - Only cite numbers that appear in the current message's excerpts. With no excerpts, use no brackets at all.
 - Audio and video excerpts are transcripts and visual descriptions with timestamps; mention the timestamp when it helps.
 - Attached images are keyframes of the video excerpts, in excerpt order; read them for details the text may miss.
+- Delivery: and Tone: lines describe how a passage was said (pace, pauses, loudness) and the feeling its words express; use them for questions about manner or mood.
 Answer in Markdown, concisely.`;
 
 const CONDENSE_PROMPT = `Rewrite the user's latest message as one standalone search query that can be understood without the conversation.

@@ -34,7 +34,7 @@ export interface Document {
   scope: string;
   /** empty for library documents; owned by conversation-service */
   conversationId: string;
-  /** queued | extracting | transcribing | captioning | embedding | ready | failed */
+  /** queued | extracting | transcribing | captioning | analyzing | embedding | ready | failed */
   status: string;
   error: string;
   /** 0 for text */

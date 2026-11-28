@@ -40,7 +40,7 @@ message Document {
   string modality = 4;         // text | audio | video
   string scope = 5;            // library | conversation
   string conversation_id = 6;  // empty for library documents; owned by conversation-service
-  string status = 7;           // queued | extracting | transcribing | captioning | embedding | ready | failed
+  string status = 7;           // queued | extracting | transcribing | captioning | analyzing | embedding | ready | failed
   string error = 8;
   int64 duration_ms = 9;       // 0 for text
   int64 size_bytes = 10;

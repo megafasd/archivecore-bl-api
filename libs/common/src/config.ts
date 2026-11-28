@@ -24,6 +24,13 @@ export interface AppConfig {
 
   whisperUrl: string;
   whisperModel: string;
+  /** Names and jargon Whisper should spell right (sent as prompt and hotwords). */
+  whisperPrompt: string;
+
+  /** Add "Delivery:" lines (rate, pauses, loudness) to audio/video chunks. */
+  deliveryEnabled: boolean;
+  /** Add "Tone:" lines (sentiment from the transcript) to audio/video chunks. */
+  sentimentEnabled: boolean;
 
   chunkTokens: number;
   chunkOverlap: number;
@@ -42,6 +49,11 @@ export interface AppConfig {
 
 const num = (v: string | undefined, fallback: number) =>
   v === undefined || v === '' ? fallback : Number(v);
+
+const flag = (v: string | undefined, fallback: boolean) =>
+  v === undefined || v === ''
+    ? fallback
+    : !/^(false|0|no|off)$/i.test(v.trim());
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   return {
@@ -66,6 +78,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     whisperUrl: (env.WHISPER_URL ?? 'http://localhost:8000').replace(/\/$/, ''),
     whisperModel:
       env.WHISPER_MODEL ?? 'deepdml/faster-whisper-large-v3-turbo-ct2',
+    whisperPrompt: (env.WHISPER_PROMPT ?? '').trim(),
+
+    deliveryEnabled: flag(env.DELIVERY_ENABLED, true),
+    sentimentEnabled: flag(env.SENTIMENT_ENABLED, true),
 
     chunkTokens: num(env.CHUNK_TOKENS, 400),
     chunkOverlap: num(env.CHUNK_OVERLAP, 60),

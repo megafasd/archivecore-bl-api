@@ -2,17 +2,20 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { openAsBlob } from 'node:fs';
 import { basename } from 'node:path';
 import { APP_CONFIG, type AppConfig } from '@app/common';
-import { TimedSegment } from '@app/ingestion';
+import { TimedSegment, TimedWord } from '@app/ingestion';
 
 interface VerboseTranscription {
   text: string;
   language?: string;
   duration?: number;
   segments?: { start: number; end: number; text: string }[];
+  words?: { start: number; end: number; word: string }[];
 }
 
 export interface Transcript {
   segments: TimedSegment[];
+  /** Word-level timestamps, used to measure speaking rate and pauses. */
+  words: TimedWord[];
   language: string;
   durationMs: number;
 }
@@ -35,6 +38,13 @@ export class WhisperService {
     form.append('model', this.config.whisperModel);
     form.append('response_format', 'verbose_json');
     form.append('timestamp_granularities[]', 'segment');
+    form.append('timestamp_granularities[]', 'word');
+    if (this.config.whisperPrompt) {
+      // `prompt` conditions the decoder (mostly the first 30 s window);
+      // `hotwords` biases every window towards these spellings.
+      form.append('prompt', this.config.whisperPrompt);
+      form.append('hotwords', this.config.whisperPrompt);
+    }
 
     const res = await fetch(
       `${this.config.whisperUrl}/v1/audio/transcriptions`,
@@ -51,8 +61,14 @@ export class WhisperService {
       startMs: Math.round(s.start * 1000),
       endMs: Math.round(s.end * 1000),
     }));
+    const words = (body.words ?? []).map((w) => ({
+      text: w.word.trim(),
+      startMs: Math.round(w.start * 1000),
+      endMs: Math.round(w.end * 1000),
+    }));
     return {
       segments,
+      words,
       language: body.language ?? '',
       durationMs: Math.round((body.duration ?? 0) * 1000),
     };

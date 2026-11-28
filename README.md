@@ -72,7 +72,11 @@ Each event is one message of the `ChatService.Answer` gRPC stream ([`proto/chat.
 
 - Text (`.txt`, `.md`, `.pdf`): extract, then [recursive token-aware chunking](libs/ingestion/src/chunker.ts) to about 400 tokens with 60 tokens of overlap, embed, store.
 - Audio: ffmpeg to 16 kHz mono, Whisper with segment timestamps, then [segments packed into windows](libs/ingestion/src/segment-chunker.ts) of at most 400 tokens and 30 seconds.
-- Video: [scene-change keyframes](libs/ingestion/src/video-scenes.ts) (adaptive threshold, at least one per 30 s, at most 40), Whisper on the audio track, a vision caption per keyframe including on-screen text, then one `Speech: … / On screen: …` chunk per scene with its time range and keyframe.
+- Video: [scene-change keyframes](libs/ingestion/src/video-scenes.ts) (adaptive threshold, at least one per 30 s, at most 40), Whisper on the audio track, a vision caption per keyframe including on-screen text, then one `Speech: … / Delivery: … / Tone: … / On screen: …` chunk per scene with its time range and keyframe.
+- Audio and video chunks get up to two extra lines, only when something stands out (status `analyzing` while tone runs):
+  - `Delivery:` from [delivery.ts](libs/ingestion/src/delivery.ts): speaking rate and pauses from Whisper's word timestamps, loudness from ffmpeg (one RMS value per second), each compared with the recording's own median. Thresholds are constants at the top of the file.
+  - `Tone:` from `OllamaService.tone()`: sentiment and one emotion from the transcript text, using Ollama structured output. One short call per chunk with at least 8 words.
+  - Switch either off with `DELIVERY_ENABLED=false` / `SENTIMENT_ENABLED=false`. `WHISPER_PROMPT` lists names and jargon to spell right (sent as `prompt` and `hotwords`).
 
 **Chat** ([chat.service.ts](apps/chat-service/src/chat.service.ts)):
 

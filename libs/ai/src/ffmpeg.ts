@@ -1,6 +1,11 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { parseSceneScores, pickCuts } from '@app/ingestion';
+import {
+  LoudnessSample,
+  parseLoudness,
+  parseSceneScores,
+  pickCuts,
+} from '@app/ingestion';
 
 const exec = promisify(execFile);
 const MAX_BUFFER = 64 * 1024 * 1024;
@@ -115,4 +120,21 @@ export function extractFrame(
     '3',
     outputJpg,
   ]);
+}
+
+/**
+ * RMS loudness of each second of a 16 kHz WAV (16000 samples per measurement),
+ * in dBFS. Input for the "louder / quieter than usual" delivery notes.
+ */
+export async function measureLoudness(wav: string): Promise<LoudnessSample[]> {
+  const log = await ffmpeg([
+    '-i',
+    wav,
+    '-af',
+    'asetnsamples=16000,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level',
+    '-f',
+    'null',
+    '-',
+  ]);
+  return parseLoudness(log);
 }

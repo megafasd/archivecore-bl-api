@@ -2,10 +2,12 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  describeTone,
   detectSceneCuts,
   extractFrame,
   extractSpeechAudio,
   hasAudio,
+  measureLoudness,
   OllamaService,
   probeDurationMs,
   WhisperService,
@@ -24,10 +26,15 @@ import { Document } from '@app/contracts/knowledge';
 import {
   chunkSegments,
   chunkText,
+  deliveryBaseline,
+  describeDelivery,
   extractText,
+  LoudnessSample,
+  MIN_WORDS,
   planScenes,
   segmentsByScene,
   TimedSegment,
+  TimedWord,
 } from '@app/ingestion';
 
 /** A chunk ready to embed. Timeline fields are -1 for text documents. */
@@ -38,6 +45,29 @@ export interface PreparedChunk {
   endMs: number;
   framePath: string;
 }
+
+/** Everything measured from a recording's audio track. */
+interface Speech {
+  segments: TimedSegment[];
+  words: TimedWord[];
+  /** Empty when delivery notes are disabled. */
+  loudness: LoudnessSample[];
+}
+
+/** An audio or video chunk before its Delivery/Tone lines are added. */
+interface MediaDraft {
+  speech: string;
+  /** Keyframe description for video; null for audio. */
+  visual: string | null;
+  startMs: number;
+  endMs: number;
+  framePath: string;
+}
+
+/** Room left in media chunks for the Delivery and Tone lines. */
+const ANNOTATION_RESERVE_TOKENS = 50;
+
+const wordCount = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
 /**
  * Turns an uploaded file into searchable chunks:
@@ -131,14 +161,94 @@ export class IngestionPipeline {
     source: string,
   ): Promise<PreparedChunk[]> {
     const durationMs = await probeDurationMs(source);
-    const segments = await this.transcribe(doc, source, durationMs);
-    if (segments.length === 0) throw new Error('No speech was detected');
+    const speech = await this.transcribe(doc, source, durationMs);
+    if (speech.segments.length === 0) throw new Error('No speech was detected');
 
-    return chunkSegments(segments, {
-      maxTokens: this.config.chunkTokens,
+    const drafts = chunkSegments(speech.segments, {
+      maxTokens: this.config.chunkTokens - this.annotationReserve(),
       overlapTokens: this.config.chunkOverlap,
       maxDurationMs: this.config.mediaWindowMs,
-    }).map((c) => ({ ...c, framePath: '' }));
+    }).map((c) => ({
+      speech: c.content,
+      visual: null,
+      startMs: c.startMs,
+      endMs: c.endMs,
+      framePath: '',
+    }));
+    return this.annotate(doc, drafts, speech);
+  }
+
+  /** Tokens kept free in media chunks for the Delivery/Tone lines. */
+  private annotationReserve(): number {
+    return this.config.deliveryEnabled || this.config.sentimentEnabled
+      ? ANNOTATION_RESERVE_TOKENS
+      : 0;
+  }
+
+  /**
+   * Adds how each media chunk was said (Delivery, measured from word timings
+   * and loudness) and what it expresses (Tone, from the transcript text), then
+   * renders the final chunk text. Lines appear only when something stands out.
+   */
+  private async annotate(
+    doc: Document,
+    drafts: MediaDraft[],
+    speech: Speech,
+  ): Promise<PreparedChunk[]> {
+    const baseline = deliveryBaseline(speech.words, speech.loudness);
+    const delivery = drafts.map((d) =>
+      this.config.deliveryEnabled && d.speech
+        ? describeDelivery(
+            d.startMs,
+            d.endMs,
+            speech.words,
+            speech.loudness,
+            baseline,
+          )
+        : '',
+    );
+
+    const tones: string[] = drafts.map(() => '');
+    if (this.config.sentimentEnabled) {
+      await this.setStatus(doc, 'analyzing', { progress: 0 });
+      for (let i = 0; i < drafts.length; i++) {
+        this.throwIfCancelled(doc.id);
+        if (wordCount(drafts[i].speech) >= MIN_WORDS) {
+          tones[i] = await this.ollama
+            .tone(drafts[i].speech)
+            .then(describeTone)
+            .catch((e: Error) => {
+              this.logger.warn(`tone ${i} failed: ${e.message}`);
+              return '';
+            });
+        }
+        this.progress({
+          documentId: doc.id,
+          status: 'analyzing',
+          progress: (i + 1) / drafts.length,
+          message: `${i + 1}/${drafts.length} passages analyzed`,
+        });
+      }
+    }
+
+    return drafts.map((d, i) => {
+      const notes = [delivery[i], tones[i]].filter(Boolean);
+      const content =
+        d.visual === null
+          ? [d.speech, ...notes].join('\n')
+          : [
+              `Speech: ${d.speech || '(none)'}`,
+              ...notes,
+              `On screen: ${d.visual}`,
+            ].join('\n');
+      return {
+        content,
+        tokenCount: countTokens(content),
+        startMs: d.startMs,
+        endMs: d.endMs,
+        framePath: d.framePath,
+      };
+    });
   }
 
   /**
@@ -181,10 +291,10 @@ export class IngestionPipeline {
       });
     }
 
-    const segments = (await hasAudio(source))
+    const speech: Speech = (await hasAudio(source))
       ? await this.transcribe(doc, source, durationMs)
-      : [];
-    const speechByScene = segmentsByScene(scenes, segments);
+      : { segments: [], words: [], loudness: [] };
+    const speechByScene = segmentsByScene(scenes, speech.segments);
 
     await this.setStatus(doc, 'captioning', { progress: 0 });
     const captions: string[] = [];
@@ -206,45 +316,51 @@ export class IngestionPipeline {
       });
     }
 
-    return scenes.flatMap((scene) => {
+    // Tone runs after captioning, while the chat model is still loaded.
+    const budget = this.config.chunkTokens - this.annotationReserve();
+    const drafts = scenes.flatMap((scene): MediaDraft[] => {
       const visual = captions[scene.index] || '(no description)';
       const framePath = this.storage.toRelative(frames[scene.index]);
-      const fuse = (speech: string) =>
-        `Speech: ${speech || '(none)'}\nOn screen: ${visual}`;
-      const speech = speechByScene[scene.index];
-      const whole = fuse(speech.map((s) => s.text).join(' '));
-      const base = { startMs: scene.startMs, endMs: scene.endMs, framePath };
+      const sceneSpeech = speechByScene[scene.index];
+      const text = sceneSpeech.map((s) => s.text).join(' ');
+      const fixed = countTokens(`Speech: \nOn screen: ${visual}`);
 
-      if (countTokens(whole) <= this.config.chunkTokens) {
-        return [{ ...base, content: whole, tokenCount: countTokens(whole) }];
+      if (countTokens(text) + fixed <= budget) {
+        return [
+          {
+            speech: text,
+            visual,
+            startMs: scene.startMs,
+            endMs: scene.endMs,
+            framePath,
+          },
+        ];
       }
       // Long narration over one shot: split the speech, repeat the visual in each part.
-      const room = Math.max(
-        this.config.chunkOverlap + 20,
-        this.config.chunkTokens - countTokens(fuse('')),
-      );
-      return chunkSegments(speech, {
+      const room = Math.max(this.config.chunkOverlap + 20, budget - fixed);
+      return chunkSegments(sceneSpeech, {
         maxTokens: room,
         overlapTokens: Math.min(this.config.chunkOverlap, Math.floor(room / 2)),
-      }).map((w) => {
-        const content = fuse(w.content);
-        return {
-          content,
-          tokenCount: countTokens(content),
-          startMs: Math.max(scene.startMs, w.startMs),
-          endMs: Math.min(scene.endMs, w.endMs),
-          framePath,
-        };
-      });
+      }).map((w) => ({
+        speech: w.content,
+        visual,
+        startMs: Math.max(scene.startMs, w.startMs),
+        endMs: Math.min(scene.endMs, w.endMs),
+        framePath,
+      }));
     });
+    return this.annotate(doc, drafts, speech);
   }
 
-  /** ffmpeg to 16 kHz mono WAV, then Whisper with segment timestamps. */
+  /**
+   * ffmpeg to 16 kHz mono WAV, loudness per second from the same WAV, then
+   * Whisper with segment and word timestamps.
+   */
   private async transcribe(
     doc: Document,
     source: string,
     durationMs: number,
-  ): Promise<TimedSegment[]> {
+  ): Promise<Speech> {
     await this.setStatus(doc, 'transcribing', {
       durationMs,
       message: 'Converting audio',
@@ -253,13 +369,17 @@ export class IngestionPipeline {
     await mkdir(work, { recursive: true });
     const wav = join(work, 'speech.wav');
     await extractSpeechAudio(source, wav);
+    const loudness = this.config.deliveryEnabled
+      ? await measureLoudness(wav)
+      : [];
 
     this.progress({
       documentId: doc.id,
       status: 'transcribing',
       message: 'Running Whisper',
     });
-    return (await this.whisper.transcribe(wav)).segments;
+    const t = await this.whisper.transcribe(wav);
+    return { segments: t.segments, words: t.words, loudness };
   }
 
   private async embedAndStore(doc: Document, chunks: PreparedChunk[]) {
