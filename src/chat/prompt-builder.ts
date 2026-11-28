@@ -70,8 +70,15 @@ function contextBlock(hits: NumberedHit[]): string {
   return hits.map((h) => `${hitHeader(h, h.n)}\n${h.content}`).join('\n\n');
 }
 
+/** Small models copy the [n] habit even with no excerpts; say so explicitly. */
+export const NO_CONTEXT_NOTE =
+  "(No excerpts from the user's files are relevant to this question. Answer without citation numbers.)";
+
 function userMessage(question: string, hits: NumberedHit[]): string {
-  if (hits.length === 0) return question;
+  if (hits.length === 0)
+    return `${question}
+
+${NO_CONTEXT_NOTE}`;
   return (
     `Excerpts from the user's files that may be relevant (cite them as [n]):\n\n` +
     `${contextBlock(hits)}\n\n---\nQuestion: ${question}`

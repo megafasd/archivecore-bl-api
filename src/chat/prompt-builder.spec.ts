@@ -4,6 +4,7 @@ import {
   ContextHit,
   formatMs,
   HistoryTurn,
+  NO_CONTEXT_NOTE,
   PromptInput,
 } from './prompt-builder';
 
@@ -47,7 +48,9 @@ describe('buildPrompt', () => {
   it('sends just system + question when nothing was retrieved', () => {
     const p = buildPrompt(base());
     expect(p.messages.map((m) => m.role)).toEqual(['system', 'user']);
-    expect(p.messages[1].content).toBe('What is up?');
+    expect(p.messages[1].content).toBe(`What is up?
+
+${NO_CONTEXT_NOTE}`);
     expect(p.used).toEqual([]);
   });
 

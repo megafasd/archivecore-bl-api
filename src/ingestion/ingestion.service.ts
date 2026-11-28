@@ -4,7 +4,11 @@ import {
   Logger,
   OnApplicationBootstrap,
 } from '@nestjs/common';
+import { mkdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { extractSpeechAudio, probeDurationMs } from '../ai/ffmpeg';
 import { OllamaService } from '../ai/ollama.service';
+import { WhisperService } from '../ai/whisper.service';
 import { APP_CONFIG, type AppConfig } from '../config';
 import { Document } from '../generated/rag';
 import { RagClient } from '../grpc/rag-client';
@@ -12,6 +16,7 @@ import { StorageService } from '../storage/storage.service';
 import { chunkText } from './chunker';
 import { extractText } from './extract-text';
 import { IngestionEvents } from './ingestion-events';
+import { chunkSegments } from './segment-chunker';
 
 /** A chunk ready to embed. Timeline fields are -1 for text documents. */
 export interface PreparedChunk {
@@ -42,6 +47,7 @@ export class IngestionService implements OnApplicationBootstrap {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly rag: RagClient,
     private readonly ollama: OllamaService,
+    private readonly whisper: WhisperService,
     private readonly storage: StorageService,
     private readonly events: IngestionEvents,
   ) {}
@@ -101,6 +107,8 @@ export class IngestionService implements OnApplicationBootstrap {
       const error = (e as Error).message;
       this.logger.error(`${doc.filename}: ${error}`);
       await this.setStatus(doc, 'failed', { error }).catch(() => undefined);
+    } finally {
+      await rm(this.storage.workDir(doc.id), { recursive: true, force: true });
     }
   }
 
@@ -109,6 +117,8 @@ export class IngestionService implements OnApplicationBootstrap {
     switch (doc.modality) {
       case 'text':
         return this.prepareText(doc, source);
+      case 'audio':
+        return this.prepareAudio(doc, source);
       default:
         throw new Error(`${doc.modality} ingestion is not implemented yet`);
     }
@@ -124,6 +134,37 @@ export class IngestionService implements OnApplicationBootstrap {
       maxTokens: this.config.chunkTokens,
       overlapTokens: this.config.chunkOverlap,
     }).map((c) => ({ ...c, startMs: -1, endMs: -1, framePath: '' }));
+  }
+
+  /** Audio: normalise with ffmpeg, transcribe with timestamps, pack segments into windows. */
+  private async prepareAudio(
+    doc: Document,
+    source: string,
+  ): Promise<PreparedChunk[]> {
+    const durationMs = await probeDurationMs(source);
+    await this.setStatus(doc, 'transcribing', {
+      durationMs,
+      message: 'Converting audio',
+    });
+    const work = this.storage.workDir(doc.id);
+    await mkdir(work, { recursive: true });
+    const wav = join(work, 'speech.wav');
+    await extractSpeechAudio(source, wav);
+
+    this.events.emit({
+      documentId: doc.id,
+      status: 'transcribing',
+      message: 'Running Whisper',
+    });
+    const transcript = await this.whisper.transcribe(wav);
+    if (transcript.segments.length === 0)
+      throw new Error('No speech was detected');
+
+    return chunkSegments(transcript.segments, {
+      maxTokens: this.config.chunkTokens,
+      overlapTokens: this.config.chunkOverlap,
+      maxDurationMs: this.config.mediaWindowMs,
+    }).map((c) => ({ ...c, framePath: '' }));
   }
 
   private async embedAndStore(doc: Document, chunks: PreparedChunk[]) {

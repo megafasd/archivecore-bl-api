@@ -185,6 +185,11 @@ export class ChatService {
       this.logger.log('Client disconnected; saving the partial answer');
     }
 
+    // Drop citation numbers that point at no excerpt (the model sometimes invents them).
+    const valid = new Set(prompt.used.map((h) => h.n));
+    answer = answer.replace(/\s?\[(\d+)\](?!\()/g, (m, n: string) =>
+      valid.has(Number(n)) ? m : '',
+    );
     const citations = prompt.used.map((h) => toCitation(h, answer));
     const saved = await this.rag.conversations.appendMessage({
       conversationId,

@@ -21,6 +21,8 @@ export interface AppConfig {
 
   chunkTokens: number;
   chunkOverlap: number;
+  /** Longest span of audio/video one chunk may cover, so timestamp citations stay precise. */
+  mediaWindowMs: number;
   topK: number;
   minSimilarity: number;
   answerReserveTokens: number;
@@ -50,6 +52,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
     chunkTokens: num(env.CHUNK_TOKENS, 400),
     chunkOverlap: num(env.CHUNK_OVERLAP, 60),
+    mediaWindowMs: num(env.MEDIA_WINDOW_SECONDS, 30) * 1000,
     topK: num(env.RAG_TOP_K, 6),
     minSimilarity: num(env.RAG_MIN_SIMILARITY, 0.45),
     answerReserveTokens: num(env.ANSWER_RESERVE_TOKENS, 1024),

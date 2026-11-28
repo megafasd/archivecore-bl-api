@@ -83,6 +83,11 @@ let r = await ask(chatA.id, LIBRARY_Q);
 assert.ok(r.used.some((h) => h.documentId === lib.id), 'library chunk not used');
 assert.match(r.answer, new RegExp(LIBRARY_A, 'i'));
 assert.ok(r.done.message.citations.some((c) => c.cited), 'answer cites nothing');
+if (lib.modality !== 'text') {
+  const cited = r.done.message.citations.find((c) => c.cited && c.documentId === lib.id);
+  assert.ok(cited && cited.startMs >= 0, 'media citation has no timestamp');
+  console.log(`   cited ${lib.filename} @ ${cited.startMs} - ${cited.endMs} ms`);
+}
 
 // 2. An unrelated question uses no context and cites nothing.
 r = await ask(chatA.id, UNRELATED_Q);

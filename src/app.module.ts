@@ -6,6 +6,7 @@ import { MulterModule } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import { join } from 'node:path';
 import { OllamaService } from './ai/ollama.service';
+import { WhisperService } from './ai/whisper.service';
 import { ChatService } from './chat/chat.service';
 import { ConversationsController } from './chat/conversations.controller';
 import { APP_CONFIG, type AppConfig, loadConfig } from './config';
@@ -67,6 +68,7 @@ const config = (): AppConfig => loadConfig(process.env);
     { provide: APP_FILTER, useClass: GrpcExceptionFilter },
     RagClient,
     OllamaService,
+    WhisperService,
     StorageService,
     IngestionEvents,
     IngestionService,
