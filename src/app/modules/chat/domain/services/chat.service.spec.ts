@@ -101,6 +101,7 @@ describe('ChatService.answer', () => {
       rerank?: number[] | null;
       search?: jest.Mock;
       docs?: Partial<Document>[];
+      getDocument?: jest.Mock;
     } = {},
   ) => {
     const created: { role: string; content: string }[] = [];
@@ -168,7 +169,7 @@ describe('ChatService.answer', () => {
         listDocuments: jest.fn((f: { scope: string }) =>
           Promise.resolve(f.scope === 'library' ? (over.docs ?? []) : []),
         ),
-        getDocument: jest.fn(),
+        getDocument: over.getDocument ?? jest.fn(),
       } as unknown as IDocumentService,
       chunkService as unknown as IChunkService,
       { renameConversation: jest.fn() } as unknown as IConversationService,
@@ -180,9 +181,15 @@ describe('ChatService.answer', () => {
     const run = async (
       signal = new AbortController().signal,
       question = 'what is on top of my mind?',
+      attachmentIds: string[] = [],
     ) => {
       const events: AnswerEvent[] = [];
-      for await (const e of service.answer(CONV, question, signal))
+      for await (const e of service.answer(
+        CONV,
+        question,
+        signal,
+        attachmentIds,
+      ))
         events.push(e);
       return events;
     };
@@ -384,6 +391,43 @@ describe('ChatService.answer', () => {
       reason: 'used',
     });
     expect(retrieval.mentions).toEqual([]);
+  });
+
+  it('tells the model when a file sent with the message could not be read', async () => {
+    const photo = {
+      id: 'img1',
+      conversationId: CONV,
+      filename: 'DSCF0521.JPG',
+      modality: 'image',
+      status: 'failed',
+      error: 'The image could not be converted',
+      chunkCount: 0,
+    };
+    const t = setup({ getDocument: jest.fn().mockResolvedValue(photo) });
+    await t.run(new AbortController().signal, 'which song fits this picture?', [
+      'img1',
+    ]);
+    expect(t.prompt()).toContain(
+      'The user sent DSCF0521.JPG with this message, but it could not be read (The image could not be converted).',
+    );
+    expect(t.prompt()).toContain('do not answer as if nothing was sent');
+    // Still recorded on the message, so the chat shows what was sent.
+    expect(t.created[0]).toMatchObject({ role: 'user' });
+  });
+
+  it('says nothing extra when the files sent with the message were read', async () => {
+    const t = setup({
+      getDocument: jest.fn().mockResolvedValue({
+        id: 'n1',
+        conversationId: CONV,
+        filename: 'notes.txt',
+        modality: 'text',
+        status: 'ready',
+        error: '',
+      }),
+    });
+    await t.run(new AbortController().signal, 'summarize this', ['n1']);
+    expect(t.prompt()).not.toContain('could not be read');
   });
 
   it('saves the partial answer when the client disconnects mid-stream', async () => {

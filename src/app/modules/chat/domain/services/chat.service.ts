@@ -136,7 +136,7 @@ export class ChatService extends IChatService {
     applyCorrections = false,
   ): AsyncGenerator<AnswerEvent> {
     const past = await this.messageService.listMessages(conversationId);
-    const attachments = await this.resolveAttachments(
+    const { attachments, unreadable } = await this.resolveAttachments(
       conversationId,
       attachmentIds,
     );
@@ -305,7 +305,10 @@ export class ChatService extends IChatService {
       );
 
     const prompt = await this.withPictures({
-      instructions: correctionInstructions(condensed),
+      instructions: [
+        ...unreadableInstructions(unreadable),
+        ...correctionInstructions(condensed),
+      ],
       system: systemPrompt(personality),
       history,
       hits: contextHits,
@@ -606,24 +609,27 @@ export class ChatService extends IChatService {
   private async resolveAttachments(
     conversationId: string,
     ids: string[],
-  ): Promise<MessageAttachment[]> {
-    const out: MessageAttachment[] = [];
+  ): Promise<{ attachments: MessageAttachment[]; unreadable: Unreadable[] }> {
+    const attachments: MessageAttachment[] = [];
+    const unreadable: Unreadable[] = [];
     for (const id of [...new Set(ids)]) {
       try {
         const d = await this.documentService.getDocument(id);
         if (d.conversationId !== conversationId) continue;
-        out.push({
+        attachments.push({
           documentId: d.id,
           filename: d.filename,
           modality: d.modality,
         });
+        if (d.status === 'failed')
+          unreadable.push({ filename: d.filename, error: d.error });
       } catch {
         this.logger.warn(
           `attachment ${id} not found; not recorded on the message`,
         );
       }
     }
-    return out;
+    return { attachments, unreadable };
   }
 
   /**
@@ -1024,6 +1030,27 @@ const MAX_CORRECTION_FILES = 3;
  * fact. Stated in the question itself because a small model otherwise sides
  * with the excerpt and with its own earlier answers.
  */
+/** A file sent with the message whose processing failed. */
+export interface Unreadable {
+  filename: string;
+  error: string;
+}
+
+/**
+ * Files sent with this message that could not be processed have no chunks,
+ * so nothing of them reaches the prompt. Without a word about them the model
+ * answered a photo that had failed to ingest with "you haven't shared an
+ * image yet". It is told the file was sent and could not be read.
+ */
+export function unreadableInstructions(files: Unreadable[]): string[] {
+  return files.map(
+    (f) =>
+      `The user sent ${f.filename} with this message, but it could not be read` +
+      `${f.error ? ` (${f.error})` : ''}. Say so plainly and suggest sending it again; ` +
+      'do not answer as if nothing was sent, and do not guess what it shows.',
+  );
+}
+
 export function correctionInstructions(c: Condensed): string[] {
   const lines: string[] = [];
   if (c.correction) {

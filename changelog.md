@@ -6,12 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [1.3.5] - 2026-11-29
 
 ### Summary
-Camera photos ingest.
+Camera photos ingest, and a file that could not be processed is never passed over in silence.
 
 ### Added
 N/A
 
 ### Changed
+- **A message sent with a file that could not be processed** tells the model so ("The user sent DSCF0521.JPG with this message, but it could not be read …"). Before, the file left no trace in the prompt, and a photo that had failed was answered with "you haven't shared an image yet".
 - **An image that cannot be converted** fails with "The image could not be read; the file may be damaged or not an image"; ffmpeg's own message goes to the log.
 
 ### Fixed
