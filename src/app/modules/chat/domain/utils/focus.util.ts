@@ -8,6 +8,14 @@
 /** Chunks per in-scope file search; enough for an answer, cheap on the budget. */
 export const FOCUS_TOP_K = 3;
 
+/**
+ * An in-scope item with at most this many chunks goes in whole, in document
+ * order, so "summarize X" sees all of X (a 6-chunk statement is ~2.4k tokens).
+ * Larger items get their FOCUS_TOP_K best chunks. The prompt budget still
+ * applies.
+ */
+export const FOCUS_WHOLE_MAX_CHUNKS = 8;
+
 export interface Scored {
   chunk?: { id: string };
   similarity: number;

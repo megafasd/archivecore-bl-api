@@ -9,7 +9,7 @@ const condensed = (over: Partial<Condensed> = {}): Condensed => ({
   fact: null,
   ...over,
 });
-const none = { attachmentIds: [] };
+const none = { pointedAt: [] };
 
 describe('resolveRoute', () => {
   it("follows the router's choice", () => {
@@ -23,7 +23,7 @@ describe('resolveRoute', () => {
   it('searches content when files are sent with the message', () => {
     expect(
       resolveRoute(condensed({ route: 'general' }), {
-        attachmentIds: ['d1'],
+        pointedAt: ['d1'],
       }),
     ).toBe('content');
   });

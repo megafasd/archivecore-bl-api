@@ -4,6 +4,7 @@ import {
   Chunk,
   SearchHit,
 } from 'src/app/common-proto/messages/domain_knowledge/chunk/chunk_entities';
+import type { Document } from 'src/app/common-proto/messages/domain_knowledge/document/document_entities';
 import type { Message } from 'src/app/common-proto/messages/domain_conversation/message/message_entities';
 import { APP_CONFIG, type AppConfig } from 'src/app/common/configs/app.config';
 import { StorageService } from 'src/app/common/services/storage.service';
@@ -24,6 +25,7 @@ import {
 import {
   Condensed,
   FOCUS_TOP_K,
+  FOCUS_WHOLE_MAX_CHUNKS,
   mergeWithFocus,
   parseCondensed,
   recentSentFiles,
@@ -39,6 +41,7 @@ import {
   NumberedHit,
 } from '../utils/prompt-builder.util';
 import { resolveRoute } from '../utils/route.util';
+import { namedItems } from '../utils/named-items.util';
 import { applyCorrection, isConfident } from '../utils/apply-correction.util';
 import {
   namesUnreferencedItem,
@@ -142,12 +145,27 @@ export class ChatService extends IChatService {
     const condensed: Condensed = await this.condense(history, text, sentFiles);
     const routeMs = Date.now() - routedAt;
     const query = history.length ? condensed.query : text;
-    const routed = resolveRoute(condensed, { attachmentIds });
+    // What this chat can search: its attachments, then the library (ready only).
+    const searchable = await this.searchable(conversationId);
+    // Items the message names ("Summarize Velora Oct SOA.pdf"), as typed and as
+    // the router rewrote it: a name is not similar in meaning to its content, so
+    // without this the item's chunks fall under the cutoff.
+    const named = [
+      ...new Set([
+        ...namedItems(text, searchable),
+        ...(history.length ? namedItems(condensed.query, searchable) : []),
+      ]),
+    ];
+    const routed = resolveRoute(condensed, {
+      pointedAt: [...attachmentIds, ...named],
+    });
 
-    // Files the user points at: sent with this message, or named by the follow-up.
+    // Files the user points at: sent with this message, named in it, or matched
+    // by the router among recently sent files.
     const focusFileIds = [
       ...new Set([
         ...attachments.map((a) => a.documentId),
+        ...named,
         ...(condensed.fileId ? [condensed.fileId] : []),
       ]),
     ];
@@ -167,9 +185,15 @@ export class ChatService extends IChatService {
         query,
         conversationId,
         focusFileIds,
+        searchable,
       );
     } else if (route === 'inventory') {
-      inventory = await this.inventory(conversationId);
+      inventory = searchable.map((d) => ({
+        filename: d.filename,
+        modality: d.modality,
+        durationMs: d.durationMs,
+        scope: d.scope,
+      }));
     }
     this.logger.log(
       `route ${route}${route === condensed.route ? '' : ` (router said ${condensed.route})`}` +
@@ -659,63 +683,74 @@ export class ChatService extends IChatService {
     }
   }
 
-  /** Hybrid search over everything in scope, plus the files the user points at. */
+  /**
+   * Hybrid search over everything in scope, plus a search limited to the files
+   * the user points at. A small pointed-at item comes whole, in document order
+   * (FOCUS_WHOLE_MAX_CHUNKS); larger ones give their FOCUS_TOP_K best chunks.
+   */
   private async search(
     query: string,
     conversationId: string,
     focusFileIds: string[],
+    searchable: Document[],
   ): Promise<[SearchHit[], SearchHit[]]> {
     const embedding = await this.ollama.embedQuery(query);
-    return Promise.all([
+    const chunkCount = new Map(searchable.map((d) => [d.id, d.chunkCount]));
+    const whole = focusFileIds.filter((id) => {
+      const n = chunkCount.get(id) ?? 0;
+      return n > 0 && n <= FOCUS_WHOLE_MAX_CHUNKS;
+    });
+    const partial = focusFileIds.filter((id) => !whole.includes(id));
+    const searchIn = (documentIds: string[], topK: number) =>
       this.chunkService.searchChunks({
         embedding,
         queryText: query,
         conversationId,
-        topK: this.config.topK,
-        documentIds: [],
-      }),
-      focusFileIds.length
-        ? this.chunkService.searchChunks({
-            embedding,
-            queryText: query,
-            conversationId,
-            topK: FOCUS_TOP_K,
-            documentIds: focusFileIds,
-          })
+        topK,
+        documentIds,
+      });
+    const [hits, wholeHits, partialHits] = await Promise.all([
+      searchIn([], this.config.topK),
+      // One search per whole item, sized to its chunk count, then put back in
+      // reading order (chunkIndex) so a summary follows the document.
+      Promise.all(
+        whole.map((id) =>
+          searchIn([id], chunkCount.get(id)!).then((h) =>
+            h.sort((x, y) => x.chunk!.chunkIndex - y.chunk!.chunkIndex),
+          ),
+        ),
+      ).then((lists) => lists.flat()),
+      partial.length
+        ? searchIn(partial, FOCUS_TOP_K)
         : Promise.resolve([] as SearchHit[]),
     ]);
+    return [hits, [...wholeHits, ...partialHits]];
   }
 
   /**
-   * The inventory route's structured lookup: ready items the user has shared,
-   * this chat's attachments first, then the library, newest first. Other chats'
-   * attachments are private to them. A failed list only drops its part.
+   * What this chat can search, for the inventory route and for matching named
+   * items: ready items the user has shared, this chat's attachments first, then
+   * the library, newest first. Other chats' attachments are private to them. A
+   * failed list only drops its part.
    */
-  private async inventory(conversationId: string): Promise<InventoryItem[]> {
+  private async searchable(conversationId: string): Promise<Document[]> {
     const load = (filter: { scope: string; conversationId?: string }) =>
       this.documentService.listDocuments(filter).catch((err: Error) => {
         this.logger.warn(
-          `inventory (${filter.scope}) unavailable: ${err.message}`,
+          `searchable items (${filter.scope}) unavailable: ${err.message}`,
         );
-        return [];
+        return [] as Document[];
       });
     const [attached, library] = await Promise.all([
       load({ scope: 'conversation', conversationId }),
       load({ scope: 'library' }),
     ]);
-    const newestFirst = (a: { createdAt: string }, b: { createdAt: string }) =>
-      b.createdAt.localeCompare(a.createdAt);
+    const newestFirst = (x: Document, y: Document) =>
+      y.createdAt.localeCompare(x.createdAt);
     const seen = new Set<string>();
-    return [...attached.sort(newestFirst), ...library.sort(newestFirst)]
-      .filter(
-        (d) => d.status === 'ready' && !seen.has(d.id) && !!seen.add(d.id),
-      )
-      .map((d) => ({
-        filename: d.filename,
-        modality: d.modality,
-        durationMs: d.durationMs,
-        scope: d.scope,
-      }));
+    return [...attached.sort(newestFirst), ...library.sort(newestFirst)].filter(
+      (d) => d.status === 'ready' && !seen.has(d.id) && !!seen.add(d.id),
+    );
   }
 
   private retrievalView(
