@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [1.3.6] - 2026-11-29
 
 ### Summary
-A question about a photo sent with the message is answered from that photo.
+A question about a photo sent with the message is answered from that photo, and answers speak of the user's files in plain words, without internal labels.
 
 ### Added
 N/A
@@ -14,9 +14,10 @@ N/A
 ### Changed
 - **The router is offered the files sent with the message** (marked "sent with the latest message", ahead of earlier ones; `routerFiles`). Before, only earlier files were offered, so for "which song fits this picture" it picked an earlier photo as "this picture".
 - **When a message points at files** (sent with it or named in it), this chat's other attachments are left out of the search, and only the pointed-at files' pictures go to the model. A generic "what is in this picture?" also matched keyframes of an unrelated video (reranker ~0.9).
+- **Prompt wording:** the model reads of "the user's files", not "excerpts"; the picture label is "— picture attached (n)" instead of a bracketed tag; the system prompt asks it to speak of items as the user knows them ("your photo DSCF0973.JPG", "the song Paper Lantern", "I couldn't find it in your files") and names the words never to use. The no-excerpt mention note is reworded the same way. In a harness against qwen3.5:4b, answers were free of internal words 43/45 times against 27/45, with the same behaviour.
 
 ### Fixed
-N/A
+- **Internal labels in answers:** copied picture labels ("([image 1 attached])") and bracketed groups of invalid citation numbers are removed before an answer is saved (`cleanAnswer`).
 
 ### Deprecated
 N/A

@@ -117,7 +117,7 @@ ${NO_CONTEXT_NOTE}`);
       const p = buildPrompt(base({ hits: [video(1)], tokensPerImage: 300 }));
       expect(p.used[0].imageIndex).toBe(1);
       expect(p.messages.at(-1)!.content).toContain(
-        '[1] file1.txt (video @ 1:30–2:10) [image 1 attached]',
+        '[1] file1.txt (video @ 1:30–2:10) — picture attached (1)',
       );
       expect(p.estimatedTokens).toBeGreaterThan(300);
       // buildPrompt never attaches pictures itself; the caller loads them.
@@ -160,9 +160,9 @@ ${NO_CONTEXT_NOTE}`);
       expect(withPictures(p.used).map((h) => h.chunkId)).toEqual(['c1', 'c3']);
       const user = p.messages.at(-1)!.content;
       expect(user).toContain(
-        '[3] file3.txt (video @ 1:30–2:10) [image 2 attached]',
+        '[3] file3.txt (video @ 1:30–2:10) — picture attached (2)',
       );
-      expect(user).not.toContain('[2] file2.txt (text) [image');
+      expect(user).not.toContain('[2] file2.txt (text) — picture');
     });
 
     it('gives pictures only to the best excerpts, up to maxImages', () => {
@@ -199,7 +199,7 @@ ${NO_CONTEXT_NOTE}`);
 
   it('fences the excerpts off from the question', () => {
     const user = buildPrompt(base({ hits: [hit(1)] })).messages.at(-1)!.content;
-    expect(user).toMatch(/<excerpts>\n\[1\][\s\S]*<\/excerpts>\n\nQuestion: /);
+    expect(user).toMatch(/<files>\n\[1\][\s\S]*<\/files>\n\nQuestion: /);
   });
 });
 
@@ -243,12 +243,11 @@ describe('user corrections in the prompt', () => {
   it('marks excerpts from a file the user sent', () => {
     const p = buildPrompt(base({ hits: [song(0, { focus: true }), hit(5)] }));
     const user = p.messages.at(-1)!.content;
-    expect(user).toContain(
-      '[1] band.mp3 (audio @ 0:00–0:30) (the item the user is asking about)',
-    );
+    // The header carries no tag the model could copy; the focus line names it.
+    expect(user).toContain('[1] band.mp3 (audio @ 0:00–0:30)\n');
     expect(user).toContain('[2] file5.txt (text)\n');
     expect(user).toContain(
-      'The question is about this item the user sent: band.mp3. Answer from its excerpts',
+      'The question is about band.mp3, which the user sent. Answer from it; use the rest only if it clearly helps.',
     );
     expect(user.endsWith('Question: What is up?')).toBe(true);
   });
@@ -264,14 +263,15 @@ describe('user corrections in the prompt', () => {
     expect(user).not.toContain('Transcript:');
   });
 
-  it('does not call the material files', () => {
+  it('speaks of the user’s files, never of excerpts', () => {
     expect(NO_CONTEXT_NOTE).toBe(
       '(Nothing the user has shared is relevant to this question. Answer without citation numbers.)',
     );
-    const p = buildPrompt(base({ hits: [hit(1)] }));
-    expect(p.messages.at(-1)!.content).toContain(
-      "Excerpts from the user's material that may be relevant",
+    const user = buildPrompt(base({ hits: [hit(1)] })).messages.at(-1)!.content;
+    expect(user).toContain(
+      'From the user’s files. Cite each fact with its number, like [1]; never mention this list, its numbers or labels.',
     );
+    expect(user).not.toMatch(/excerpt/i);
   });
 
   describe('files that mention the question but answer nothing', () => {
@@ -285,16 +285,16 @@ describe('user corrections in the prompt', () => {
       expect(user).toBe(`What is up?\n\n${mentionNote(mentions)}`);
       expect(user).not.toContain(NO_CONTEXT_NOTE);
       expect(mentionNote(mentions)).toBe(
-        '(Search found uat-glimmerfax-handbook.md, which mentions Glimmerfax, and staff.txt, which mentions Varga, GFX-7781, ' +
-          'but none of the passages it returned answers this question. ' +
+        '(Of the user’s files, uat-glimmerfax-handbook.md mentions Glimmerfax, and staff.txt mentions Varga, GFX-7781, ' +
+          'but none of what was found for this question answers it. ' +
           'Do not claim what these files do or do not contain. ' +
           'Use general knowledge only for widely known facts; Glimmerfax, Varga, GFX-7781 may be private to the user, ' +
-          'so if the question is about Glimmerfax, Varga, GFX-7781 itself, say the passages found do not answer it ' +
+          'so if the question is about Glimmerfax, Varga, GFX-7781 itself, say you couldn’t find the answer ' +
           'and suggest asking about uat-glimmerfax-handbook.md, staff.txt directly. Answer without citation numbers.)',
       );
     });
 
-    it('speak of the passages found, never of what a file contains', () => {
+    it('speak of what was found, never of what a file contains, in plain words', () => {
       const one = mentionNote([
         {
           filename: 'Quiet Harbor - The Tidewells.mp3',
@@ -302,8 +302,9 @@ describe('user corrections in the prompt', () => {
         },
       ]);
       expect(one).toContain(
-        'Search found Quiet Harbor - The Tidewells.mp3, which mentions Everybody, Talks, but none of the passages it returned answers this question.',
+        'Of the user’s files, Quiet Harbor - The Tidewells.mp3 mentions Everybody, Talks, but none of what was found for this question answers it.',
       );
+      expect(one).not.toMatch(/passage|search|excerpt/i);
       expect(one).toContain(
         'Do not claim what Quiet Harbor - The Tidewells.mp3 does or does not contain.',
       );
@@ -312,7 +313,9 @@ describe('user corrections in the prompt', () => {
 
     it('are ignored once an excerpt goes in, and on the inventory route', () => {
       const withHit = buildPrompt(base({ mentions, hits: [hit(1)] }));
-      expect(withHit.messages.at(-1)!.content).not.toContain('mention');
+      expect(withHit.messages.at(-1)!.content).not.toContain(
+        'Of the user’s files,',
+      );
       const listed = buildPrompt(
         base({
           mentions,
@@ -326,7 +329,9 @@ describe('user corrections in the prompt', () => {
           ],
         }),
       );
-      expect(listed.messages.at(-1)!.content).not.toContain('mention');
+      expect(listed.messages.at(-1)!.content).not.toContain(
+        'Of the user’s files,',
+      );
     });
 
     it('count towards the budget', () => {

@@ -296,7 +296,7 @@ describe('ChatService.answer', () => {
       { filename: 'song.txt', terms: ['Heron'] },
     ]);
     expect(t.prompt()).toContain(
-      '(Search found song.txt, which mentions Heron, but none of the passages it returned answers this question.',
+      '(Of the user’s files, song.txt mentions Heron, but none of what was found for this question answers it.',
     );
     expect(t.prompt()).not.toContain(NO_CONTEXT_NOTE);
   });

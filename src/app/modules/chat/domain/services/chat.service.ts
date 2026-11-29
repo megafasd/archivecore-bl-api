@@ -48,6 +48,7 @@ import {
   PromptInput,
   withPictures,
 } from '../utils/prompt-builder.util';
+import { cleanAnswer } from '../utils/answer-cleanup.util';
 import { applyOverrides, expandWithOverrides } from '../utils/override.util';
 import {
   distinctiveTerms,
@@ -393,11 +394,8 @@ export class ChatService extends IChatService {
       this.logger.log('Client disconnected; saving the partial answer');
     }
 
-    // Drop citation numbers that point at no excerpt (the model sometimes invents them).
-    const valid = new Set(prompt.used.map((h) => h.n));
-    answer = answer.replace(/\s?\[(\d+)\](?!\()/g, (m, n: string) =>
-      valid.has(Number(n)) ? m : '',
-    );
+    // Without copied picture labels and citation numbers that point at no excerpt.
+    answer = cleanAnswer(answer, new Set(prompt.used.map((h) => h.n)));
     const citations = prompt.used.map((h) => toCitation(h, answer));
     const saved = await this.messageService.createMessage({
       conversationId,

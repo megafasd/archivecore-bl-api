@@ -21,8 +21,15 @@ describe('systemPrompt', () => {
     },
   );
 
-  it('tells the model not to name its sources', () => {
-    expect(SYSTEM_PROMPT).toContain('never use the words "transcript", "file"');
+  it('tells the model not to talk about how it got the information', () => {
+    expect(SYSTEM_PROMPT).toContain(
+      'Never use the words excerpt, passage, transcript, search, result, provided, label or header',
+    );
+    expect(SYSTEM_PROMPT).toContain('Never repeat these header labels');
+    // The internal word is gone from the prompt the model reads.
+    expect(
+      SYSTEM_PROMPT.replace('Never use the words excerpt', ''),
+    ).not.toMatch(/excerpt/i);
   });
 
   it('tells the model how to answer from the inventory list', () => {
@@ -31,8 +38,13 @@ describe('systemPrompt', () => {
     );
   });
 
-  it('tells the model to name items by their filename', () => {
-    expect(SYSTEM_PROMPT).toContain('Refer to an item by its filename');
+  it('tells the model to speak of items as the user knows them, photos by filename', () => {
+    expect(SYSTEM_PROMPT).toContain(
+      '"your photo DSCF0973.JPG", "the song Paper Lantern"',
+    );
+    expect(SYSTEM_PROMPT).toContain(
+      'never write "image 1" or "the first image"',
+    );
   });
 
   it('tells the model it cannot judge the sound of a voice', () => {

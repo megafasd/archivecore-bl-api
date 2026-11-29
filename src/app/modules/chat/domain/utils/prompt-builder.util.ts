@@ -118,9 +118,9 @@ function hitHeader(
       : '';
   const page = hit.page && hit.page > 0 ? `, p. ${hit.page}` : '';
   const corrected = hit.edited ? ' (wording corrected by the user)' : '';
-  const sent = hit.focus ? ' (the item the user is asking about)' : '';
-  const picture = imageIndex ? ` [image ${imageIndex} attached]` : '';
-  const header = `[${n}] ${hit.filename} (${hit.modality}${when}${page})${picture}${sent}${corrected}`;
+  // Not a bracketed tag: the model copied "[image 1 attached]" into answers.
+  const picture = imageIndex ? ` — picture attached (${imageIndex})` : '';
+  const header = `[${n}] ${hit.filename} (${hit.modality}${when}${page})${picture}${corrected}`;
   const note = showNote && hit.note?.trim() ? hit.note.trim() : '';
   return note
     ? `${header}\nNote from the user about this item: ${note}`
@@ -160,20 +160,27 @@ export const NO_CONTEXT_NOTE =
  * contents, and suggests asking about the file directly: 24/25 on the four
  * cases above plus that follow-up (5/5 without denying the lyrics, against
  * 4/5 before).
+ *
+ * Its "Search found…, none of the passages" came back in answers as "the
+ * search results" and "the passages found". Said in the user's terms (and
+ * with the prompt speaking of "the user's files", not excerpts), answers in
+ * the same harness were free of such words 43/45 times against 27/45, with
+ * the same behaviour (43/45; one NASA question declined, one lyrics
+ * follow-up still unsure).
  */
 export function mentionNote(mentions: Mention[]): string {
   const found = mentions
-    .map((m) => `${m.filename}, which mentions ${m.terms.join(', ')}`)
+    .map((m) => `${m.filename} mentions ${m.terms.join(', ')}`)
     .join(', and ');
   const names = mentions.map((m) => m.filename).join(', ');
   const which = mentions.length === 1 ? names : 'these files';
   const does = mentions.length === 1 ? 'does or does not' : 'do or do not';
   const subjects = [...new Set(mentions.flatMap((m) => m.terms))].join(', ');
   return (
-    `(Search found ${found}, but none of the passages it returned answers this question. ` +
+    `(Of the user’s files, ${found}, but none of what was found for this question answers it. ` +
     `Do not claim what ${which} ${does} contain. ` +
     `Use general knowledge only for widely known facts; ${subjects} may be private to the user, ` +
-    `so if the question is about ${subjects} itself, say the passages found do not answer it ` +
+    `so if the question is about ${subjects} itself, say you couldn’t find the answer ` +
     `and suggest asking about ${names} directly. Answer without citation numbers.)`
   );
 }
@@ -182,7 +189,7 @@ export function mentionNote(mentions: Mention[]): string {
 export const INVENTORY_LIST_MAX = 150;
 
 export const INVENTORY_HEADING =
-  'Items the user has shared (complete list; these are not excerpts, so never cite them):';
+  'Items the user has shared (complete list; never cite it):';
 
 export const NO_INVENTORY_LINE = 'The user has not shared any items yet.';
 
@@ -232,8 +239,8 @@ function userMessage(
   // Fenced, so the model can tell the user's material (which may contain text
   // that reads like instructions) from the question itself.
   return (
-    `Excerpts from the user's material that may be relevant (cite them as [n]):\n\n` +
-    `<excerpts>\n${contextBlock(hits)}\n</excerpts>\n\n${focusLine(hits)}${lead}Question: ${question}`
+    `From the user’s files. Cite each fact with its number, like [1]; never mention this list, its numbers or labels.\n\n` +
+    `<files>\n${contextBlock(hits)}\n</files>\n\n${focusLine(hits)}${lead}Question: ${question}`
   );
 }
 
@@ -248,9 +255,9 @@ function focusLine(hits: NumberedHit[]): string {
   if (names.length === 0) return '';
   const which =
     names.length === 1
-      ? `this item the user sent: ${names[0]}`
-      : `these items the user sent: ${names.join(', ')}`;
-  return `The question is about ${which}. Answer from its excerpts; use other excerpts only if they clearly help.\n`;
+      ? `${names[0]}, which the user sent. Answer from it`
+      : `${names.join(' and ')}, which the user sent. Answer from them`;
+  return `The question is about ${which}; use the rest only if it clearly helps.\n`;
 }
 
 /**
