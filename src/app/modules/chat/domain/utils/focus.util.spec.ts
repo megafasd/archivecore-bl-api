@@ -1,4 +1,9 @@
-import { interleave, parseCondensed, recentSentFiles } from './focus.util';
+import {
+  interleave,
+  parseCondensed,
+  recentSentFiles,
+  routerFiles,
+} from './focus.util';
 
 describe('recentSentFiles', () => {
   const msg = (role: string, ...files: string[]) => ({
@@ -169,5 +174,25 @@ describe('interleave', () => {
   it('leaves one list as it is, and handles none', () => {
     expect(interleave([['a1', 'a2']])).toEqual(['a1', 'a2']);
     expect(interleave([])).toEqual([]);
+  });
+});
+
+describe('routerFiles', () => {
+  const earlier = [
+    { documentId: 'a', filename: 'PHOTO_A.JPG' },
+    { documentId: 'old-b', filename: 'PHOTO_B.JPG' },
+  ];
+
+  it('offers the files sent with this message first, marked, then the earlier ones', () => {
+    expect(
+      routerFiles([{ documentId: 'b', filename: 'PHOTO_B.JPG' }], earlier),
+    ).toEqual([
+      { documentId: 'b', filename: 'PHOTO_B.JPG', withMessage: true },
+      { documentId: 'a', filename: 'PHOTO_A.JPG' },
+    ]);
+  });
+
+  it('is the earlier files alone when nothing is sent', () => {
+    expect(routerFiles([], earlier)).toEqual(earlier);
   });
 });

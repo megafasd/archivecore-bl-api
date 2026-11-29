@@ -32,6 +32,7 @@ import {
   interleave,
   parseCondensed,
   recentSentFiles,
+  routerFiles,
   Route,
   ROUTES,
   SentFile,
@@ -91,6 +92,7 @@ Then rewrite the user's latest message as one standalone search query that can b
 Resolve pronouns and references using the conversation. Keep names, numbers and key terms.
 Also say which of the files the user recently sent the latest message is about, or "none".
 Choose a file only when the message refers to it ("this file", "the song", "it", or its content), not just because it was sent earlier.
+A file marked "(sent with the latest message)" is the one "this file", "this picture", "this photo" or "it" means; choose an earlier file only when the message clearly refers to that one (by name, or "the previous photo", "the lasagna picture").
 If the latest message corrects what a file says (for example a misheard lyric or word), set "corrects_file" to true, "right" to the user's corrected wording and "wrong" to the wrong words as the assistant or the transcript had them; use a few words of context on both so the phrase is unique (for example "top of my mind" and "top of my lip"). Otherwise set "corrects_file" to false and leave both empty.
 If the latest message states a fact about a file (artist, title, speaker, date), set "fact" to a short "Label: value" note using the user's words, such as "Artist: <name>". Otherwise leave it empty.
 Reply as JSON: {"route": "content" | "inventory" | "general", "corrects_file": true or false, "wrong": "...", "right": "...", "fact": "...", "query": "...", "file": "<file name>" or "none"}.`;
@@ -161,7 +163,10 @@ export class ChatService extends IChatService {
     //    It also says which recently sent file, if any, the message is about.
     //    It runs on the first message too, where there is nothing to rewrite, so the
     //    first message is searched as typed.
-    const sentFiles = recentSentFiles(past.map(toMessageView));
+    const sentFiles = routerFiles(
+      attachments,
+      recentSentFiles(past.map(toMessageView)),
+    );
     const routedAt = Date.now();
     const condensed: Condensed = await this.condense(history, text, sentFiles);
     const routeMs = Date.now() - routedAt;
@@ -203,6 +208,20 @@ export class ChatService extends IChatService {
     let rerank: Map<string, number> | null = null;
     let inventory: InventoryItem[] | undefined;
     if (route === 'content') {
+      // The message points at files (sent with it or named in it): this
+      // chat's other attachments are not what it is about. An earlier photo
+      // came in beside the one sent, picture and all.
+      const pointing = attachments.length > 0 || named.length > 0;
+      const elsewhere = new Set(
+        pointing
+          ? searchable
+              .filter(
+                (d) =>
+                  d.scope === 'conversation' && !focusFileIds.includes(d.id),
+              )
+              .map((d) => d.id)
+          : [],
+      );
       ({ hits, focusHits, rerank } = await this.search(
         query,
         text,
@@ -210,6 +229,7 @@ export class ChatService extends IChatService {
         focusFileIds,
         searchable,
         overrides,
+        elsewhere,
       ));
     } else if (route === 'inventory') {
       inventory = searchable.map((d) => ({
@@ -766,8 +786,13 @@ export class ChatService extends IChatService {
           .join('\n')
       : '(none)';
     const names = files.map((f) => f.filename);
-    const fileList = names.length
-      ? names.map((n) => `- ${n}`).join('\n')
+    const fileList = files.length
+      ? files
+          .map(
+            (f) =>
+              `- ${f.filename}${f.withMessage ? ' (sent with the latest message)' : ''}`,
+          )
+          .join('\n')
       : '(none)';
     try {
       const reply = await this.ollama.complete(
@@ -843,6 +868,8 @@ export class ChatService extends IChatService {
     focusFileIds: string[],
     searchable: Document[],
     overrides: ChunkOverride[],
+    /** Documents to leave out of the general search (not the in-scope ones). */
+    leaveOut: Set<string> = new Set(),
   ): Promise<{
     hits: SearchHit[];
     focusHits: SearchHit[];
@@ -894,7 +921,9 @@ export class ChatService extends IChatService {
         ),
       ),
     ]);
-    const hits = fuseHitLists(lists);
+    const hits = fuseHitLists(lists).filter(
+      (h) => !leaveOut.has(h.chunk!.documentId),
+    );
     const focusHits = interleave(perFile);
 
     // The reranker reads each candidate as this chat would (overrides applied),

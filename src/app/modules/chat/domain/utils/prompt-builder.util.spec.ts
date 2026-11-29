@@ -124,6 +124,27 @@ ${NO_CONTEXT_NOTE}`);
       expect(p.messages.at(-1)!.images).toBeUndefined();
     });
 
+    it('gives pictures only to the items the user points at, when there are any', () => {
+      const photo = hit(1, 20, {
+        hasFrame: true,
+        modality: 'image',
+        focus: true,
+      });
+      const p = buildPrompt(
+        base({ hits: [photo, video(2), video(3)], tokensPerImage: 100 }),
+      );
+      expect(p.used.map((h) => [h.chunkId, h.imageIndex ?? null])).toEqual([
+        ['c1', 1],
+        ['c2', null],
+        ['c3', null],
+      ]);
+      // Without a pointed-at item, the best hits get pictures as before.
+      const q = buildPrompt(
+        base({ hits: [video(2), video(3)], tokensPerImage: 100 }),
+      );
+      expect(q.used.map((h) => h.imageIndex)).toEqual([1, 2]);
+    });
+
     it('numbers pictures by attachment order, skipping excerpts without one', () => {
       const p = buildPrompt(
         base({

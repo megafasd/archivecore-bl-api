@@ -101,6 +101,8 @@ describe('ChatService.answer', () => {
       rerank?: number[] | null;
       search?: jest.Mock;
       docs?: Partial<Document>[];
+      /** This chat's attachments. */
+      attached?: Partial<Document>[];
       getDocument?: jest.Mock;
     } = {},
   ) => {
@@ -167,7 +169,9 @@ describe('ChatService.answer', () => {
       config,
       {
         listDocuments: jest.fn((f: { scope: string }) =>
-          Promise.resolve(f.scope === 'library' ? (over.docs ?? []) : []),
+          Promise.resolve(
+            f.scope === 'library' ? (over.docs ?? []) : (over.attached ?? []),
+          ),
         ),
         getDocument: over.getDocument ?? jest.fn(),
       } as unknown as IDocumentService,
@@ -391,6 +395,83 @@ describe('ChatService.answer', () => {
       reason: 'used',
     });
     expect(retrieval.mentions).toEqual([]);
+  });
+
+  describe('a photo sent with the message', () => {
+    const photo = (id: string, filename: string) => ({
+      id,
+      filename,
+      conversationId: CONV,
+      scope: 'conversation',
+      status: 'ready',
+      modality: 'image',
+      chunkCount: 1,
+      createdAt: '2026-11-29T00:00:00Z',
+      error: '',
+    });
+    const hitOf = (doc: string, filename: string) => ({
+      ...chunkHit(`${doc}-1`, `On screen: ${filename}`, 0.6),
+      chunk: {
+        ...chunkHit('', '', 0).chunk,
+        id: `${doc}-1`,
+        documentId: doc,
+      },
+      filename,
+    });
+    const earlierA = photo('a', 'PHOTO_A.JPG');
+    const sentB = photo('b', 'PHOTO_B.JPG');
+
+    it('is offered to the router first, marked as sent with the latest message', async () => {
+      const t = setup({
+        attached: [earlierA, sentB],
+        getDocument: jest.fn().mockResolvedValue(sentB),
+      });
+      await t.run(
+        new AbortController().signal,
+        'which song fits this picture',
+        ['b'],
+      );
+      const [[messages]] = t.ollama.complete.mock.calls as [
+        { content: string }[],
+      ][];
+      const routerInput = messages[1].content;
+      expect(routerInput).toContain(
+        '- PHOTO_B.JPG (sent with the latest message)',
+      );
+    });
+
+    it("leaves this chat's other attachments out of the search", async () => {
+      const search = jest.fn((q: { documentIds: string[] }) =>
+        Promise.resolve(
+          q.documentIds.length === 1
+            ? [
+                hitOf(
+                  q.documentIds[0],
+                  q.documentIds[0] === 'b' ? 'PHOTO_B.JPG' : 'PHOTO_A.JPG',
+                ),
+              ]
+            : [hitOf('a', 'PHOTO_A.JPG'), hitOf('lib', 'Paper Lantern.mp3')],
+        ),
+      );
+      const t = setup({
+        rerank: [0.9, 0.9],
+        search,
+        attached: [earlierA, sentB],
+        getDocument: jest.fn().mockResolvedValue(sentB),
+      });
+      const events = await t.run(
+        new AbortController().signal,
+        'which song fits this picture',
+        ['b'],
+      );
+      const used = events
+        .find((e) => e.event === 'retrieval')!
+        .data.hits.filter((h) => h.n !== null)
+        .map((h) => h.filename);
+      expect(used).toContain('PHOTO_B.JPG');
+      expect(used).toContain('Paper Lantern.mp3');
+      expect(used).not.toContain('PHOTO_A.JPG');
+    });
   });
 
   it('tells the model when a file sent with the message could not be read', async () => {

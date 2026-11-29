@@ -36,6 +36,27 @@ export function interleave<T>(lists: T[][]): T[] {
 export interface SentFile {
   documentId: string;
   filename: string;
+  /** Sent with the message being answered, not an earlier one. */
+  withMessage?: boolean;
+}
+
+/**
+ * The files the router may pick from: those sent with this message first,
+ * then the earlier ones (recentSentFiles) not of the same name. Before, only
+ * earlier files were offered, so for "which song fits this picture" with a
+ * photo attached the router picked an earlier photo as "this picture".
+ */
+export function routerFiles(
+  sentNow: { documentId: string; filename: string }[],
+  earlier: SentFile[],
+): SentFile[] {
+  const now = sentNow.map((f) => ({
+    documentId: f.documentId,
+    filename: f.filename,
+    withMessage: true,
+  }));
+  const names = new Set(now.map((f) => f.filename));
+  return [...now, ...earlier.filter((f) => !names.has(f.filename))];
 }
 
 /**

@@ -3,6 +3,30 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.6] - 2026-11-29
+
+### Summary
+A question about a photo sent with the message is answered from that photo.
+
+### Added
+N/A
+
+### Changed
+- **The router is offered the files sent with the message** (marked "sent with the latest message", ahead of earlier ones; `routerFiles`). Before, only earlier files were offered, so for "which song fits this picture" it picked an earlier photo as "this picture".
+- **When a message points at files** (sent with it or named in it), this chat's other attachments are left out of the search, and only the pointed-at files' pictures go to the model. A generic "what is in this picture?" also matched keyframes of an unrelated video (reranker ~0.9).
+
+### Fixed
+N/A
+
+### Deprecated
+N/A
+
+### Removed
+N/A
+
+### Security
+N/A
+
 ## [1.3.5] - 2026-11-29
 
 ### Summary

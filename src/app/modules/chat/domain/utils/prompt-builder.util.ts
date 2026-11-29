@@ -295,6 +295,10 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
     count(hitHeader(emptyHit, 1));
   const notedFiles = new Set<string>();
   let pictures = 0;
+  // When the user points at items, only their pictures go to the model: a
+  // generic "what is in this picture?" also matched keyframes of an unrelated
+  // video (reranker ~0.9), and the model described "your photos".
+  const focusPicturesOnly = input.hits.some((h) => h.focus);
   for (const hit of input.hits) {
     const n = used.length + 1;
     const showNote = !!hit.note?.trim() && !notedFiles.has(hit.documentId);
@@ -302,7 +306,9 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
       count(`${hitHeader(hit, n, showNote, imageIndex)}\n${hit.content}\n\n`) +
       (used.length === 0 ? contextIntro : 0);
     const imageIndex =
-      hit.hasFrame && pictures < maxImages ? pictures + 1 : undefined;
+      hit.hasFrame && pictures < maxImages && (!focusPicturesOnly || hit.focus)
+        ? pictures + 1
+        : undefined;
     const withPicture = imageIndex
       ? textCost(imageIndex) + tokensPerImage
       : Infinity;
