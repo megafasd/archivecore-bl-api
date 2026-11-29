@@ -4,7 +4,12 @@ import {
   ContextHit,
   formatMs,
   HistoryTurn,
+  INVENTORY_HEADING,
+  INVENTORY_LIST_MAX,
+  INVENTORY_NOTE,
+  InventoryItem,
   NO_CONTEXT_NOTE,
+  NO_INVENTORY_LINE,
   PromptInput,
 } from './prompt-builder.util';
 
@@ -184,6 +189,71 @@ describe('user corrections in the prompt', () => {
     expect(p.messages.at(-1)!.content).toContain(
       "Excerpts from the user's material that may be relevant",
     );
+  });
+
+  describe('inventory route', () => {
+    const items: InventoryItem[] = [
+      {
+        filename: 'band.mp3',
+        modality: 'audio',
+        durationMs: 105_000,
+        scope: 'conversation',
+      },
+      {
+        filename: 'notes.txt',
+        modality: 'text',
+        durationMs: 0,
+        scope: 'library',
+      },
+    ];
+
+    it('lists every item instead of excerpts, without citations', () => {
+      const user = buildPrompt(base({ inventory: items })).messages.at(
+        -1,
+      )!.content;
+      expect(user).toContain(
+        `${INVENTORY_HEADING}\n- band.mp3 (audio, 1:45, sent in this chat)\n- notes.txt (text)\nTotals: 2 items (1 audio, 1 text).`,
+      );
+      expect(user).toContain(INVENTORY_NOTE);
+      expect(user).not.toContain(NO_CONTEXT_NOTE);
+      expect(user.startsWith('What is up?')).toBe(true);
+    });
+
+    it('lists the newest items in full and counts all of them above the limit', () => {
+      const many: InventoryItem[] = Array.from({ length: 160 }, (_, i) => ({
+        filename: `f${i}.${i % 2 ? 'txt' : 'mp3'}`,
+        modality: i % 2 ? 'text' : 'audio',
+        durationMs: 0,
+        scope: 'library',
+      }));
+      const user = buildPrompt(
+        base({ inventory: many, budgetTokens: 100_000 }),
+      ).messages.at(-1)!.content;
+      expect(user).toContain(`- f${INVENTORY_LIST_MAX - 1}.txt (text)`);
+      expect(user).not.toContain(`- f${INVENTORY_LIST_MAX}.mp3`);
+      expect(user).toContain(
+        '- …and 10 older items.\nTotals: 160 items (80 audio, 80 text).',
+      );
+    });
+
+    it('says so when nothing has been shared', () => {
+      const user = buildPrompt(base({ inventory: [] })).messages.at(
+        -1,
+      )!.content;
+      expect(user).toContain(NO_INVENTORY_LINE);
+    });
+
+    it('is absent on other routes', () => {
+      const user = buildPrompt(base({ hits: [hit(1)] })).messages.at(
+        -1,
+      )!.content;
+      expect(user).not.toContain(INVENTORY_HEADING);
+    });
+
+    it('counts the list in the token estimate', () => {
+      const p = buildPrompt(base({ inventory: items }));
+      expect(p.estimatedTokens).toBe(actual(p));
+    });
   });
 
   it('names no file when nothing is in scope', () => {

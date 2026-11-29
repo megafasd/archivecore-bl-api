@@ -21,6 +21,15 @@ export interface ContextHit {
   focus?: boolean;
 }
 
+/** One item the user has shared, for the inventory route. */
+export interface InventoryItem {
+  filename: string;
+  modality: string;
+  durationMs: number;
+  /** library | conversation */
+  scope: string;
+}
+
 export interface HistoryTurn {
   role: 'user' | 'assistant';
   content: string;
@@ -40,6 +49,11 @@ export interface PromptInput {
   tokensPerImage?: number;
   /** Lines placed just before the question, e.g. the user's correction. */
   instructions?: string[];
+  /**
+   * Inventory route only: what the user has shared, from a structured lookup.
+   * It replaces excerpts for questions about what is available.
+   */
+  inventory?: InventoryItem[];
   count: (text: string) => number;
 }
 
@@ -106,12 +120,52 @@ function contextBlock(hits: NumberedHit[]): string {
 export const NO_CONTEXT_NOTE =
   '(Nothing the user has shared is relevant to this question. Answer without citation numbers.)';
 
+/** Inventory lines listed in full; above this, the newest are listed and all are counted. */
+export const INVENTORY_LIST_MAX = 150;
+
+export const INVENTORY_HEADING =
+  'Items the user has shared (complete list; these are not excerpts, so never cite them):';
+
+export const NO_INVENTORY_LINE = 'The user has not shared any items yet.';
+
+/** Answering from the list: no excerpts, so no citation numbers either. */
+export const INVENTORY_NOTE =
+  '(Answer from this list, without citation numbers.)';
+
+/** The inventory route's context: one line per item, newest first, with exact totals. */
+export function inventoryBlock(items: InventoryItem[]): string {
+  if (items.length === 0) return NO_INVENTORY_LINE;
+  const lines = items.slice(0, INVENTORY_LIST_MAX).map((i) => {
+    const parts = [i.modality];
+    if (i.durationMs > 0) parts.push(formatMs(i.durationMs));
+    if (i.scope === 'conversation') parts.push('sent in this chat');
+    return `- ${i.filename} (${parts.join(', ')})`;
+  });
+  // Exact totals on every list: small models miscount ("3 recordings" for 2 audio + 1 text).
+  const counts = new Map<string, number>();
+  for (const i of items) {
+    counts.set(i.modality, (counts.get(i.modality) ?? 0) + 1);
+  }
+  const totals = [...counts].map(([m, n]) => `${n} ${m}`).join(', ');
+  if (items.length > INVENTORY_LIST_MAX) {
+    lines.push(`- …and ${items.length - INVENTORY_LIST_MAX} older items.`);
+  }
+  lines.push(
+    `Totals: ${items.length} item${items.length === 1 ? '' : 's'} (${totals}).`,
+  );
+  return `${INVENTORY_HEADING}\n${lines.join('\n')}`;
+}
+
 function userMessage(
   question: string,
   hits: NumberedHit[],
   instructions: string[] = [],
+  inventory?: InventoryItem[],
 ): string {
   const lead = instructions.map((l) => `${l}\n`).join('');
+  if (inventory) {
+    return `${lead}${question}\n\n${inventoryBlock(inventory)}\n\n${INVENTORY_NOTE}`;
+  }
   if (hits.length === 0) return `${lead}${question}\n\n${NO_CONTEXT_NOTE}`;
   return (
     `Excerpts from the user's material that may be relevant (cite them as [n]):\n\n` +
@@ -150,7 +204,9 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
 
   const fixed =
     msgCost(input.system) +
-    msgCost(userMessage(input.question, [], input.instructions));
+    msgCost(
+      userMessage(input.question, [], input.instructions, input.inventory),
+    );
   let remaining = budgetTokens - fixed;
   const historyReserve = Math.max(
     0,
@@ -198,7 +254,12 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
   const images = used.flatMap((h) => h.images ?? []);
   const finalUser: ChatMessage = {
     role: 'user',
-    content: userMessage(input.question, used, input.instructions),
+    content: userMessage(
+      input.question,
+      used,
+      input.instructions,
+      input.inventory,
+    ),
     ...(images.length ? { images } : {}),
   };
   const messages: ChatMessage[] = [

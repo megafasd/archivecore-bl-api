@@ -25,14 +25,18 @@ import {
   mergeWithFocus,
   parseCondensed,
   recentSentFiles,
+  Route,
+  ROUTES,
   SentFile,
 } from '../utils/focus.util';
 import {
   buildPrompt,
   ContextHit,
   HistoryTurn,
+  InventoryItem,
   NumberedHit,
 } from '../utils/prompt-builder.util';
+import { resolveRoute } from '../utils/route.util';
 import { Personality, systemPrompt } from '../utils/personality.util';
 import {
   Citation,
@@ -42,13 +46,17 @@ import {
   toMessageView,
 } from '../utils/views.util';
 
-const CONDENSE_PROMPT = `Rewrite the user's latest message as one standalone search query that can be understood without the conversation.
+const CONDENSE_PROMPT = `First choose a route for the user's latest message:
+- "inventory": it asks what the user has shared or uploaded: which items, how many, what kinds, the newest or longest one (for example "what files do I have?", "how many recordings are there?", "list my documents").
+- "general": only greetings, thanks, small talk, creative writing or arithmetic (for example "hi", "thanks!", "write a haiku about rain", "what is 12 times 7?").
+- "content": everything else, including any question about facts, people, names, dates, numbers, codes, projects or policies, because the shared material may answer it (for example "what does the policy say about sick leave?", "summarize the song", "who leads the rollout?", "what is the codename of the launch?"). When unsure, choose "content".
+Then rewrite the user's latest message as one standalone search query that can be understood without the conversation.
 Resolve pronouns and references using the conversation. Keep names, numbers and key terms.
 Also say which of the files the user recently sent the latest message is about, or "none".
 Choose a file only when the message refers to it ("this file", "the song", "it", or its content), not just because it was sent earlier.
 If the latest message corrects what a file says (for example a misheard lyric or word), set "corrects_file" to true, "right" to the user's corrected wording and "wrong" to the wrong words as the assistant or the transcript had them; use a few words of context on both so the phrase is unique (for example "top of my mind" and "top of my lip"). Otherwise set "corrects_file" to false and leave both empty.
 If the latest message states a fact about a file (artist, title, speaker, date), set "fact" to a short "Label: value" note using the user's words, such as "Artist: <name>". Otherwise leave it empty.
-Reply as JSON: {"corrects_file": true or false, "wrong": "...", "right": "...", "fact": "...", "query": "...", "file": "<file name>" or "none"}.`;
+Reply as JSON: {"route": "content" | "inventory" | "general", "corrects_file": true or false, "wrong": "...", "right": "...", "fact": "...", "query": "...", "file": "<file name>" or "none"}.`;
 
 @Injectable()
 export class ChatService extends IChatService {
@@ -104,13 +112,18 @@ export class ChatService extends IChatService {
       content: m.content.replace(/\s?\[\d+\]/g, ''),
     }));
 
-    // 1. A follow-up like "and what about the second one?" is useless as a search query.
-    //    The same call says which recently sent file, if any, the message is about.
+    // 1. Route, then condense. One call decides which retriever answers the message
+    //    (content search, a structured lookup of what was shared, or none) and
+    //    rewrites a follow-up like "and the second one?" into a standalone query.
+    //    It also says which recently sent file, if any, the message is about.
+    //    It runs on the first message too, where there is nothing to rewrite, so the
+    //    first message is searched as typed.
     const sentFiles = recentSentFiles(past.map(toMessageView));
-    const condensed: Condensed = history.length
-      ? await this.condense(history, text, sentFiles)
-      : { query: text, fileId: null, correction: null, fact: null };
-    const query = condensed.query;
+    const routedAt = Date.now();
+    const condensed: Condensed = await this.condense(history, text, sentFiles);
+    const routeMs = Date.now() - routedAt;
+    const query = history.length ? condensed.query : text;
+    const routed = resolveRoute(condensed, { attachmentIds });
 
     // Files the user points at: sent with this message, or named by the follow-up.
     const focusFileIds = [
@@ -120,36 +133,35 @@ export class ChatService extends IChatService {
       ]),
     ];
 
-    // 2-3. Embed the query and run hybrid search over the library and this chat's attachments,
-    //      plus a search limited to the files the user points at.
-    const embedding = await this.ollama.embedQuery(query);
-    const [{ hits }, focus] = await Promise.all([
-      this.chunkService
-        .searchChunks({
-          embedding,
-          queryText: query,
-          conversationId,
-          topK: this.config.topK,
-          documentIds: [],
-        })
-        .then((hits) => ({ hits })),
-      focusFileIds.length
-        ? this.chunkService
-            .searchChunks({
-              embedding,
-              queryText: query,
-              conversationId,
-              topK: FOCUS_TOP_K,
-              documentIds: focusFileIds,
-            })
-            .then((hits) => ({ hits }))
-        : Promise.resolve({ hits: [] as SearchHit[] }),
-    ]);
+    // 2-3. Content route: embed the query and run hybrid search over the library and
+    //      this chat's attachments, plus a search limited to the files the user points at.
+    //      Inventory route: list what was shared (metadata, not similarity).
+    //      General route: no retrieval. (Letting the similarity search overrule a
+    //      "general" decision was tried and rejected: greetings and haiku requests
+    //      clear the cutoff against song lyrics, so the router is the better judge.)
+    const route = routed;
+    let hits: SearchHit[] = [];
+    let focusHits: SearchHit[] = [];
+    let inventory: InventoryItem[] | undefined;
+    if (route === 'content') {
+      [hits, focusHits] = await this.search(
+        query,
+        conversationId,
+        focusFileIds,
+      );
+    } else if (route === 'inventory') {
+      inventory = await this.inventory(conversationId);
+    }
+    this.logger.log(
+      `route ${route}${route === condensed.route ? '' : ` (router said ${condensed.route})`}` +
+        (inventory ? `: ${inventory.length} item(s)` : '') +
+        ` (router ${routeMs} ms${history.length ? '' : ', first message'})`,
+    );
 
     // 4. Only use uploads when they are relevant: chunks of a file the user points at
     //    always qualify (similarity cannot tell "summarize this file" from an
     //    unrelated question); everything else must clear the similarity cutoff.
-    const merged = mergeWithFocus(hits, focus.hits, this.config.minSimilarity);
+    const merged = mergeWithFocus(hits, focusHits, this.config.minSimilarity);
 
     // A correction or stated fact: propose edits for the user to confirm, and
     // tell the model plainly in this turn (earlier answers may say otherwise).
@@ -189,6 +201,7 @@ export class ChatService extends IChatService {
         })),
       ),
       question: text,
+      inventory,
       budgetTokens: this.config.numCtx - this.config.answerReserveTokens,
       tokensPerImage: this.config.imageTokens,
       count: countTokens,
@@ -197,6 +210,8 @@ export class ChatService extends IChatService {
     yield {
       event: 'retrieval',
       data: this.retrievalView(
+        route,
+        inventory,
         query,
         merged.all,
         merged.focusIds,
@@ -416,13 +431,15 @@ export class ChatService extends IChatService {
     latest: string,
     files: SentFile[],
   ): Promise<Condensed> {
-    const transcript = history
-      .slice(-6)
-      .map(
-        (t) =>
-          `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.content.slice(0, 500)}`,
-      )
-      .join('\n');
+    const transcript = history.length
+      ? history
+          .slice(-6)
+          .map(
+            (t) =>
+              `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.content.slice(0, 500)}`,
+          )
+          .join('\n')
+      : '(none)';
     const names = files.map((f) => f.filename);
     const fileList = names.length
       ? names.map((n) => `- ${n}`).join('\n')
@@ -442,9 +459,11 @@ export class ChatService extends IChatService {
           // Structured output: the file must be one of the names offered, or "none".
           // The correction fields come first: deciding them before writing the
           // query made the 4B model catch 6/6 corrections instead of 2/6.
+          // The route comes first, for the same reason: decided before the query.
           format: {
             type: 'object',
             properties: {
+              route: { type: 'string', enum: [...ROUTES] },
               corrects_file: { type: 'boolean' },
               wrong: { type: 'string' },
               right: { type: 'string' },
@@ -453,6 +472,7 @@ export class ChatService extends IChatService {
               file: { type: 'string', enum: [...names, 'none'] },
             },
             required: [
+              'route',
               'corrects_file',
               'wrong',
               'right',
@@ -468,11 +488,78 @@ export class ChatService extends IChatService {
       this.logger.warn(
         `Query condensing failed, using the raw message: ${(e as Error).message}`,
       );
-      return { query: latest, fileId: null, correction: null, fact: null };
+      return {
+        route: 'content',
+        query: latest,
+        fileId: null,
+        correction: null,
+        fact: null,
+      };
     }
   }
 
+  /** Hybrid search over everything in scope, plus the files the user points at. */
+  private async search(
+    query: string,
+    conversationId: string,
+    focusFileIds: string[],
+  ): Promise<[SearchHit[], SearchHit[]]> {
+    const embedding = await this.ollama.embedQuery(query);
+    return Promise.all([
+      this.chunkService.searchChunks({
+        embedding,
+        queryText: query,
+        conversationId,
+        topK: this.config.topK,
+        documentIds: [],
+      }),
+      focusFileIds.length
+        ? this.chunkService.searchChunks({
+            embedding,
+            queryText: query,
+            conversationId,
+            topK: FOCUS_TOP_K,
+            documentIds: focusFileIds,
+          })
+        : Promise.resolve([] as SearchHit[]),
+    ]);
+  }
+
+  /**
+   * The inventory route's structured lookup: ready items the user has shared,
+   * this chat's attachments first, then the library, newest first. Other chats'
+   * attachments are private to them. A failed list only drops its part.
+   */
+  private async inventory(conversationId: string): Promise<InventoryItem[]> {
+    const load = (filter: { scope: string; conversationId?: string }) =>
+      this.documentService.listDocuments(filter).catch((err: Error) => {
+        this.logger.warn(
+          `inventory (${filter.scope}) unavailable: ${err.message}`,
+        );
+        return [];
+      });
+    const [attached, library] = await Promise.all([
+      load({ scope: 'conversation', conversationId }),
+      load({ scope: 'library' }),
+    ]);
+    const newestFirst = (a: { createdAt: string }, b: { createdAt: string }) =>
+      b.createdAt.localeCompare(a.createdAt);
+    const seen = new Set<string>();
+    return [...attached.sort(newestFirst), ...library.sort(newestFirst)]
+      .filter(
+        (d) => d.status === 'ready' && !seen.has(d.id) && !!seen.add(d.id),
+      )
+      .map((d) => ({
+        filename: d.filename,
+        modality: d.modality,
+        durationMs: d.durationMs,
+        scope: d.scope,
+      }));
+  }
+
   private retrievalView(
+    route: Route,
+    inventory: InventoryItem[] | undefined,
     query: string,
     hits: SearchHit[],
     focusIds: Set<string>,
@@ -481,6 +568,8 @@ export class ChatService extends IChatService {
   ): RetrievalView {
     const nById = new Map(used.map((h) => [h.chunkId, h.n]));
     return {
+      route,
+      ...(inventory ? { items: inventory } : {}),
       query,
       threshold: this.config.minSimilarity,
       estimatedPromptTokens: prompt.estimatedTokens,

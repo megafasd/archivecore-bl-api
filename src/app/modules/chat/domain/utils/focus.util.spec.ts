@@ -130,8 +130,18 @@ describe('parseCondensed', () => {
     ).toBe('Artist: Ivo Brandt');
   });
 
+  it('reads the route, defaulting to content', () => {
+    const route = (json: string) => parseCondensed(json, 'x', files).route;
+    expect(route('{"route":"inventory","query":"q"}')).toBe('inventory');
+    expect(route('{"route":"general","query":"q"}')).toBe('general');
+    expect(route('{"route":"content","query":"q"}')).toBe('content');
+    expect(route('{"route":"search","query":"q"}')).toBe('content');
+    expect(route('{"query":"q"}')).toBe('content');
+  });
+
   it('falls back to the raw message on bad output', () => {
     expect(parseCondensed('not json', 'latest message', files)).toEqual({
+      route: 'content',
       query: 'latest message',
       fileId: null,
       correction: null,

@@ -75,7 +75,16 @@ export function recentSentFiles(
   return out;
 }
 
+/**
+ * Which retriever answers a message: hybrid search over the content, a
+ * structured lookup of what the user has shared, or none.
+ */
+export const ROUTES = ['content', 'inventory', 'general'] as const;
+export type Route = (typeof ROUTES)[number];
+
 export interface Condensed {
+  /** The router's choice; 'content' (today's pipeline) when unsure. */
+  route: Route;
   query: string;
   /** Document id of the sent file the message refers to, or null. */
   fileId: string | null;
@@ -86,6 +95,7 @@ export interface Condensed {
 }
 
 const NONE: Omit<Condensed, 'query'> = {
+  route: 'content',
   fileId: null,
   correction: null,
   fact: null,
@@ -119,6 +129,7 @@ export function parseCondensed(
 ): Condensed {
   try {
     const parsed = JSON.parse(reply) as {
+      route?: unknown;
       corrects_file?: unknown;
       query?: unknown;
       file?: unknown;
@@ -137,7 +148,9 @@ export function parseCondensed(
         : undefined;
     const right = str(parsed.right);
     const fact = str(parsed.fact);
+    const route = ROUTES.find((r) => r === parsed.route) ?? 'content';
     return {
+      route,
       query,
       fileId: file?.documentId ?? null,
       // A correction needs at least the right wording; the wrong one can be inferred.

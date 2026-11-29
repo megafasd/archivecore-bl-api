@@ -25,6 +25,12 @@ describe('systemPrompt', () => {
     expect(SYSTEM_PROMPT).toContain('never use the words "transcript", "file"');
   });
 
+  it('tells the model how to answer from the inventory list', () => {
+    expect(SYSTEM_PROMPT).toContain(
+      'Answer questions about what is available from that list',
+    );
+  });
+
   it('tells the model to name items by their filename', () => {
     expect(SYSTEM_PROMPT).toContain('Refer to an item by its filename');
   });

@@ -28,6 +28,7 @@ for (const q of questions) {
     console.log(`ERROR: ${error}`);
     continue;
   }
+  console.log(`   route: ${retrieval.route}${retrieval.items ? ` (${retrieval.items.length} items)` : ''}`);
   for (const h of retrieval.hits) {
     const at = h.startMs >= 0 ? ` @ ${fmt(h.startMs)}-${fmt(h.endMs)}` : '';
     console.log(`   ${h.reason.padEnd(15)} sim=${h.similarity.toFixed(3)} ${h.filename}${at}${h.hasFrame ? ' [frame]' : ''}`);

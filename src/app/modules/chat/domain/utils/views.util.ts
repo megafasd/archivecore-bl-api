@@ -1,3 +1,5 @@
+import type { Route } from './focus.util';
+import type { InventoryItem } from './prompt-builder.util';
 import type { Message } from 'src/app/common-proto/messages/domain_conversation/message/message_entities';
 
 /**
@@ -7,6 +9,10 @@ import type { Message } from 'src/app/common-proto/messages/domain_conversation/
 
 /** Sent before the answer so the retrieval step is visible. */
 export interface RetrievalView {
+  /** Which retriever answered: hybrid search, a structured lookup, or none. */
+  route: Route;
+  /** Inventory route: the items the structured lookup returned. */
+  items?: InventoryItem[];
   query: string;
   threshold: number;
   hits: Array<{
