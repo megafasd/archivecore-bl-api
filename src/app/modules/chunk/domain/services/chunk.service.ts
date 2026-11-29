@@ -17,7 +17,12 @@ import {
   ChunkServiceClient,
   SearchChunksRequest,
 } from 'src/app/common-proto/messages/domain_knowledge/chunk/chunk_service';
+import {
+  DOCUMENT_SERVICE_NAME,
+  DocumentServiceClient,
+} from 'src/app/common-proto/messages/domain_knowledge/document/document_service';
 import { KNOWLEDGE_GRPC_SERVICE } from 'src/app/common/constants/grpc.constants';
+import { embeddingInput } from 'src/app/common/utils/embedding-input.util';
 import { collectAllPages, grpcCall } from 'src/app/common/utils/grpc-call.util';
 import { countTokens } from 'src/app/common/utils/token-count.util';
 import { OllamaService } from 'src/app/modules/ai/domain/services/ollama.service';
@@ -38,6 +43,11 @@ export const MAX_CONTENT_LENGTH = 8000;
 @Injectable()
 export class ChunkService extends IChunkService implements OnModuleInit {
   private chunkServiceClient: ChunkServiceClient;
+  /**
+   * Read directly over gRPC for a chunk's file name (re-embedding needs it):
+   * the document module already depends on this one.
+   */
+  private documentServiceClient: DocumentServiceClient;
 
   constructor(
     @Inject(KNOWLEDGE_GRPC_SERVICE) private readonly clientGrpc: ClientGrpc,
@@ -49,6 +59,8 @@ export class ChunkService extends IChunkService implements OnModuleInit {
   onModuleInit() {
     this.chunkServiceClient =
       this.clientGrpc.getService<ChunkServiceClient>(CHUNK_SERVICE_NAME);
+    this.documentServiceClient =
+      this.clientGrpc.getService<DocumentServiceClient>(DOCUMENT_SERVICE_NAME);
   }
 
   async getChunk(id: string): Promise<Chunk> {
@@ -83,8 +95,8 @@ export class ChunkService extends IChunkService implements OnModuleInit {
     return hits;
   }
 
-  correctChunk(id: string, content: string): Promise<Chunk> {
-    return this.save(id, content);
+  async correctChunk(id: string, content: string): Promise<Chunk> {
+    return this.save(await this.getChunk(id), content);
   }
 
   async replaceInChunk(
@@ -102,7 +114,7 @@ export class ChunkService extends IChunkService implements OnModuleInit {
       throw e;
     }
     // Compare-and-set: refused (409) if someone changed the chunk meanwhile.
-    const chunk = await this.save(id, replaced.content, current.content);
+    const chunk = await this.save(current, replaced.content, current.content);
     // save() may drop a line, which can move the replaced text; undo then
     // falls back to the unique-occurrence rule rather than a wrong offset.
     const stillThere = replaced.starts.every(
@@ -152,7 +164,7 @@ export class ChunkService extends IChunkService implements OnModuleInit {
    * service layer refuses the update (409) if the chunk changed meanwhile.
    */
   private async save(
-    id: string,
+    current: Chunk,
     raw: string,
     expectedContent = '',
   ): Promise<Chunk> {
@@ -167,10 +179,14 @@ export class ChunkService extends IChunkService implements OnModuleInit {
         `content is longer than ${MAX_CONTENT_LENGTH} characters`,
       );
 
-    const [embedding] = await this.ollama.embedDocuments([content]);
+    // Embedded the same way as at ingestion: file name, then content.
+    const filename = await this.filenameOf(current.documentId);
+    const [embedding] = await this.ollama.embedDocuments([
+      embeddingInput(filename, content),
+    ]);
     const { chunk } = await grpcCall(() =>
       this.chunkServiceClient.updateChunk({
-        id,
+        id: current.id,
         content,
         tokenCount: countTokens(content),
         embedding,
@@ -178,5 +194,12 @@ export class ChunkService extends IChunkService implements OnModuleInit {
       }),
     );
     return chunk!;
+  }
+
+  private async filenameOf(documentId: string): Promise<string> {
+    const { document } = await grpcCall(() =>
+      this.documentServiceClient.getDocument({ id: documentId }),
+    );
+    return document?.filename ?? '';
   }
 }

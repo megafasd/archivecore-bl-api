@@ -47,6 +47,8 @@ export interface AppConfig {
   maxKeyframes: number;
   /** Estimated context cost of one keyframe in the vision model. */
   imageTokens: number;
+  /** Scanned PDF pages read by the vision model (OCR) per document, at most. */
+  ocrMaxPages: number;
   /** Keyframes sent with one prompt, at most. */
   maxPromptImages: number;
   topK: number;
@@ -128,6 +130,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sceneThreshold: num(env.VIDEO_SCENE_THRESHOLD, 0.3),
     maxKeyframes: num(env.VIDEO_MAX_KEYFRAMES, 40),
     imageTokens: num(env.IMAGE_TOKENS, 400),
+    ocrMaxPages: num(env.OCR_MAX_PAGES, 100),
     maxPromptImages: num(env.MAX_PROMPT_IMAGES, 3),
     topK: num(env.RAG_TOP_K, 6),
     minSimilarity: num(env.RAG_MIN_SIMILARITY, 0.45),

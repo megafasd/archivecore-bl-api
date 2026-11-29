@@ -13,4 +13,11 @@ export abstract class IDocumentUploadService {
     file: Express.Multer.File | undefined,
     target: UploadTarget,
   ): Promise<Document>;
+
+  /**
+   * Runs ingestion again on a stored document, so it picks up pipeline
+   * changes (page numbers, OCR, how chunks are embedded). Its chunks are
+   * replaced when the run finishes. 409 while it is still being processed.
+   */
+  abstract reindex(documentId: string): Promise<Document>;
 }

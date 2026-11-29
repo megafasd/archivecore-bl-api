@@ -70,8 +70,9 @@ All routes are under `/{API_PREFIX}/v1` (default `/rag/v1`). Swagger UI is at `/
 | POST | `/chunks/:id/replace` | `{ "before": "…", "after": "…", "starts": [n] }`: apply a correction to this chat's attachment at exactly those offsets (without `starts`, `before` must occur once); returns the new `starts` for undo; 409 if the text is gone, ambiguous, or changed meanwhile |
 | GET/POST | `/conversations/:id/overrides` | `{ "chunkId": "…", "before": "…", "after": "…" }`: a correction to a library chunk, read into it in this conversation only |
 | DELETE | `/conversations/:id/overrides/:overrideId` | Remove an override (Undo) |
+| POST | `/documents/:id/reindex` | Run ingestion again (picks up page numbers, OCR, file names in embeddings); 409 while processing |
 | GET | `/media/:id` | Original file, Range-enabled for audio/video seeking |
-| GET | `/frames/:chunkId` | Keyframe image of a video chunk |
+| GET | `/frames/:chunkId` | Picture of a chunk: a video keyframe or an image item |
 | POST/GET | `/conversations` | Create / list conversations |
 | GET/DELETE | `/conversations/:id` | Get / delete (messages go with it; attachments through `conversation.deleted`) |
 | GET | `/conversations/:id/messages` | History with citations and token usage |
@@ -104,7 +105,10 @@ Closing the HTTP request aborts generation.
 
 **Ingestion** ([ingestion-pipeline.service.ts](src/app/modules/ingestion/domain/services/ingestion-pipeline.service.ts)):
 
-- **Text** (`.txt`, `.md`, `.pdf`): extract the text, apply [recursive token-aware chunking](src/app/modules/ingestion/domain/utils/chunker.util.ts) to about 400 tokens with 60 tokens of overlap, then embed and store.
+- **Text** (`.txt`, `.md`, `.pdf`): extract the text, apply [recursive token-aware chunking](src/app/modules/ingestion/domain/utils/chunker.util.ts) to about 400 tokens with 60 tokens of overlap, then embed and store. A PDF is [chunked page by page](src/app/modules/ingestion/domain/utils/extract-text.util.ts), so citations name the page; a page with no text layer (a scan) is rendered and read by the vision model first (OCR, up to `OCR_MAX_PAGES` per document).
+- **Images** (`.png`, `.jpg`, `.jpeg`, `.webp`): normalised to a JPEG, described by the vision model with its text transcribed (`On screen: …`), and kept as the chunk's picture, so answers can show it and the model sees it again.
+- **Embeddings** carry the file name (`File: <name>` before the content, [embedding-input.util.ts](src/app/common/utils/embedding-input.util.ts)), so a chunk is found when a question names its item. Only the embedding sees it; the stored text is unchanged. `POST /documents/:id/reindex` runs ingestion again for items stored before a pipeline change.
+- **Known limit:** pictures are searched through their descriptions, not by an image embedding, so a detail the description misses cannot be found by search (the model still sees the picture once its excerpt is retrieved).
 - **Audio:** ffmpeg converts it to 16 kHz mono and Whisper transcribes it with segment timestamps. The [segments are packed into windows](src/app/modules/ingestion/domain/utils/segment-chunker.util.ts) of at most 400 tokens and 30 seconds.
 - **Video:**
   - [scene-change keyframes](src/app/modules/ingestion/domain/utils/video-scenes.util.ts)

@@ -17,6 +17,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiBody,
+  ApiConflictResponse,
   ApiConsumes,
   ApiNoContentResponse,
   ApiNotFoundResponse,
@@ -95,6 +96,18 @@ export class DocumentController {
     @Body() body: UpdateDocumentNoteDto,
   ): Promise<Document> {
     return this.documentService.updateDocumentNote(id, body.note);
+  }
+
+  @Post(':id/reindex')
+  @ApiOperation({
+    summary: 'Run ingestion again on a stored document',
+    description:
+      'Picks up pipeline changes (PDF page numbers, OCR of scanned pages, file names in embeddings). The document is unavailable to search until it is ready again; its chunks are then replaced.',
+  })
+  @ApiNotFoundResponse()
+  @ApiConflictResponse({ description: 'The document is still being processed' })
+  reindex(@Param('id', ParseUUIDPipe) id: string): Promise<Document> {
+    return this.documentUploadService.reindex(id);
   }
 
   @Delete(':id')

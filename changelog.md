@@ -3,6 +3,33 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-11-29
+
+### Summary
+Images, scanned PDFs and PDF page citations; embeddings carry the file name; documents can be re-indexed.
+
+### Added
+- **Image documents** (`.png`, `.jpg`, `.jpeg`, `.webp`): described by the vision model with their text transcribed, and kept as the chunk's picture (`/frames/:chunkId`), so the model sees the image again at answer time. Needs rag-db-schema `knowledge-002-image-modality`.
+- **PDF pages:** a PDF is chunked page by page and every chunk stores its page (`page` on chunks, citations and the retrieval panel; `p. N` in the prompt). Needs `knowledge-003-chunk-page`.
+- **OCR of scanned pages:** a PDF page with no text layer is rendered (pdf-parse) and transcribed by the vision model (`OllamaService.readPage`), up to `OCR_MAX_PAGES` (100) per document. Before, a scanned PDF failed with "No content could be extracted".
+- **`POST /documents/:id/reindex`:** runs ingestion again on a stored document, under a fresh job id. Existing documents need it for page numbers, OCR and the file-name embeddings.
+
+### Changed
+- **Embeddings carry the file name** (`File: <name>` before the content), at ingestion and when a correction re-embeds a chunk; the stored text is unchanged. A chunk is now found when a question names its item.
+- **Unit tests** run with `--experimental-vm-modules`, which pdf.js needs for its worker (`npm test`).
+
+### Fixed
+N/A
+
+### Deprecated
+N/A
+
+### Removed
+N/A
+
+### Security
+N/A
+
 ## [1.2.0] - 2026-11-29
 
 ### Summary

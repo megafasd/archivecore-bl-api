@@ -22,6 +22,7 @@ import {
 } from 'src/app/common/constants/event.constants';
 import { EventBusService } from 'src/app/common/services/event-bus.service';
 import { StorageService } from 'src/app/common/services/storage.service';
+import { embeddingInput } from 'src/app/common/utils/embedding-input.util';
 import { countTokens } from 'src/app/common/utils/token-count.util';
 import { IChunkService } from 'src/app/modules/chunk/domain/interfaces/chunk-service.interface';
 import { IDocumentService } from 'src/app/modules/document/domain/interfaces/document-service.interface';
@@ -38,7 +39,11 @@ import {
   MIN_WORDS_PER_MINUTE,
   TimedWord,
 } from '../utils/delivery.util';
-import { extractText } from '../utils/extract-text.util';
+import {
+  extractText,
+  renderPdfPage,
+  scannedPages,
+} from '../utils/extract-text.util';
 import { planScenes, segmentsByScene } from '../utils/video-scenes.util';
 
 /** A chunk ready to embed. Timeline fields are -1 for text documents. */
@@ -153,21 +158,97 @@ export class IngestionPipelineService extends IIngestionPipelineService {
         return this.prepareAudio(doc, source);
       case 'video':
         return this.prepareVideo(doc, source);
+      case 'image':
+        return this.prepareImage(doc, source);
       default:
         throw new Error(`${doc.modality} ingestion is not implemented yet`);
     }
   }
 
+  /**
+   * Text, Markdown and PDF. A PDF is chunked page by page, so every chunk can
+   * cite its page; a page with no text layer (a scan) is read by the vision
+   * model first (OCR), up to ocrMaxPages per document.
+   */
   private async prepareText(
     doc: Document,
     source: string,
   ): Promise<PreparedChunk[]> {
     await this.setStatus(doc, 'extracting');
-    const text = await extractText(source);
-    return chunkText(text, {
+    const extracted = await extractText(source);
+    const scanned = scannedPages(extracted);
+    if (scanned.length > 0) {
+      const toRead = scanned.slice(0, this.config.ocrMaxPages);
+      if (toRead.length < scanned.length)
+        this.logger.warn(
+          `${doc.filename}: ${scanned.length} scanned pages; reading the first ${toRead.length} (OCR_MAX_PAGES)`,
+        );
+      await this.setStatus(doc, 'captioning', {
+        progress: 0,
+        message: `Reading ${toRead.length} scanned page(s)`,
+      });
+      const byPage = new Map(extracted.pages.map((p) => [p.page, p]));
+      for (const [i, page] of toRead.entries()) {
+        this.throwIfCancelled(doc.id);
+        const image = await renderPdfPage(source, page);
+        const text = await this.ollama
+          .readPage(image.toString('base64'))
+          .catch((e: Error) => {
+            this.logger.warn(`OCR of page ${page} failed: ${e.message}`);
+            return '';
+          });
+        byPage.get(page)!.text = text;
+        this.progress({
+          documentId: doc.id,
+          status: 'captioning',
+          progress: (i + 1) / toRead.length,
+          message: `${i + 1}/${toRead.length} scanned pages read`,
+        });
+      }
+    }
+
+    const opts = {
       maxTokens: this.config.chunkTokens,
       overlapTokens: this.config.chunkOverlap,
-    }).map((c) => ({ ...c, startMs: -1, endMs: -1, framePath: '', page: 0 }));
+    };
+    return extracted.pages.flatMap((p) =>
+      chunkText(p.text, opts).map((c) => ({
+        ...c,
+        startMs: -1,
+        endMs: -1,
+        framePath: '',
+        page: p.page,
+      })),
+    );
+  }
+
+  /**
+   * A still image (screenshot, photo, slide): normalised to a JPEG the
+   * vision model reads well, described with its text transcribed, and kept as
+   * the chunk's picture, so answers can show it and the model sees it again.
+   */
+  private async prepareImage(
+    doc: Document,
+    source: string,
+  ): Promise<PreparedChunk[]> {
+    await this.setStatus(doc, 'extracting', {
+      message: 'Preparing the image',
+    });
+    const framesDir = this.storage.framesDir(doc.id);
+    await mkdir(framesDir, { recursive: true });
+    const frame = join(framesDir, '0.jpg');
+    await extractFrame(source, 0, frame, 1024);
+
+    await this.setStatus(doc, 'captioning', { progress: 0 });
+    const image = (await readFile(frame)).toString('base64');
+    const description = (await this.ollama.describeImage(image)).trim();
+    if (!description) throw new Error('The image could not be described');
+
+    const framePath = this.storage.toRelative(frame);
+    return chunkText(`On screen: ${description}`, {
+      maxTokens: this.config.chunkTokens,
+      overlapTokens: this.config.chunkOverlap,
+    }).map((c) => ({ ...c, startMs: -1, endMs: -1, framePath, page: 0 }));
   }
 
   /** Audio: normalise with ffmpeg, transcribe with timestamps, pack segments into windows. */
@@ -443,7 +524,10 @@ export class IngestionPipelineService extends IIngestionPipelineService {
       this.throwIfCancelled(doc.id);
       const slice = chunks.slice(i, i + batch);
       vectors.push(
-        ...(await this.ollama.embedDocuments(slice.map((c) => c.content))),
+        // Embedded with the file name for context; the stored content is unchanged.
+        ...(await this.ollama.embedDocuments(
+          slice.map((c) => embeddingInput(doc.filename, c.content)),
+        )),
       );
       this.progress({
         documentId: doc.id,

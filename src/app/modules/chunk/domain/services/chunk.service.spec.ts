@@ -25,6 +25,7 @@ const chunk = (content: string): Chunk => ({
 describe('ChunkService', () => {
   let client: {
     getChunk: jest.Mock;
+    getDocument: jest.Mock;
     listChunks: jest.Mock;
     updateChunk: jest.Mock;
   };
@@ -33,7 +34,9 @@ describe('ChunkService', () => {
 
   beforeEach(() => {
     client = {
-      getChunk: jest.fn(),
+      getChunk: jest.fn(() => of({ chunk: chunk('old lyric') })),
+      // The same knowledge client also serves documents (for the file name).
+      getDocument: jest.fn(() => of({ document: { filename: 'song.mp3' } })),
       listChunks: jest.fn(),
       updateChunk: jest.fn((req: { content: string }) =>
         of({ chunk: { ...chunk(req.content), edited: true } }),
@@ -45,12 +48,14 @@ describe('ChunkService', () => {
     service.onModuleInit();
   });
 
-  it('re-embeds a correction and drops the low-confidence marker', async () => {
+  it('re-embeds a correction (with its file name, as at ingestion) and drops the low-confidence marker', async () => {
     const saved = await service.correctChunk(
       ID,
       `  fixed lyric\n${LOW_CONFIDENCE_LINE}\n`,
     );
-    expect(ollama.embedDocuments).toHaveBeenCalledWith(['fixed lyric']);
+    expect(ollama.embedDocuments).toHaveBeenCalledWith([
+      'File: song.mp3\nfixed lyric',
+    ]);
     expect(client.updateChunk).toHaveBeenCalledWith(
       expect.objectContaining({
         id: ID,

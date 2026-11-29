@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
@@ -70,5 +71,31 @@ export class DocumentUploadService extends IDocumentUploadService {
       throw e;
     }
     return doc;
+  }
+
+  async reindex(documentId: string): Promise<Document> {
+    const doc = await this.documentService.getDocument(documentId);
+    if (doc.status !== 'ready' && doc.status !== 'failed')
+      throw new ConflictException(
+        `${doc.filename} is still being processed (${doc.status})`,
+      );
+    const queued = await this.documentService.updateDocumentStatus({
+      id: doc.id,
+      status: 'queued',
+      error: '',
+      durationMs: 0,
+    });
+    // A fresh job id: the first run's id is kept by removeOnComplete, and
+    // BullMQ ignores a job whose id it still has.
+    await this.queue.add(
+      'ingest',
+      { documentId: doc.id },
+      {
+        jobId: `${doc.id}:reindex:${Date.now()}`,
+        removeOnComplete: 500,
+        removeOnFail: 500,
+      },
+    );
+    return queued;
   }
 }

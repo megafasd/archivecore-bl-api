@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import type { Queue } from 'bullmq';
@@ -17,7 +18,13 @@ const doc = { id: 'd1', filename: 'a.txt' } as Document;
 
 describe('DocumentUploadService', () => {
   let documents: jest.Mocked<
-    Pick<IDocumentService, 'createDocument' | 'deleteDocument'>
+    Pick<
+      IDocumentService,
+      | 'createDocument'
+      | 'deleteDocument'
+      | 'getDocument'
+      | 'updateDocumentStatus'
+    >
   >;
   let storage: { adoptUpload: jest.Mock };
   let queue: { add: jest.Mock };
@@ -27,6 +34,10 @@ describe('DocumentUploadService', () => {
     documents = {
       createDocument: jest.fn().mockResolvedValue(doc),
       deleteDocument: jest.fn().mockResolvedValue(undefined),
+      getDocument: jest.fn().mockResolvedValue({ ...doc, status: 'ready' }),
+      updateDocumentStatus: jest
+        .fn()
+        .mockResolvedValue({ ...doc, status: 'queued' }),
     };
     storage = { adoptUpload: jest.fn().mockResolvedValue('/data/x') };
     queue = { add: jest.fn().mockResolvedValue(undefined) };
@@ -87,5 +98,32 @@ describe('DocumentUploadService', () => {
       service.upload(file('a.txt', 'text/plain'), { scope: 'library' }),
     ).rejects.toThrow('redis down');
     expect(documents.deleteDocument).toHaveBeenCalledWith('d1');
+  });
+
+  describe('reindex', () => {
+    it('queues the document again under a fresh job id', async () => {
+      const queued = await service.reindex(doc.id);
+      expect(queued.status).toBe('queued');
+      expect(documents.updateDocumentStatus).toHaveBeenCalledWith(
+        expect.objectContaining({ id: doc.id, status: 'queued', error: '' }),
+      );
+      const [, data, opts] = queue.add.mock.calls[0] as [
+        string,
+        IngestJob,
+        { jobId: string },
+      ];
+      expect(data).toEqual({ documentId: doc.id });
+      // Not the upload's job id, which BullMQ still remembers.
+      expect(opts.jobId).not.toBe(doc.id);
+      expect(opts.jobId.startsWith(`${doc.id}:reindex:`)).toBe(true);
+    });
+
+    it('refuses while the document is still being processed', async () => {
+      documents.getDocument.mockResolvedValue({ ...doc, status: 'embedding' });
+      await expect(service.reindex(doc.id)).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+      expect(queue.add).not.toHaveBeenCalled();
+    });
   });
 });

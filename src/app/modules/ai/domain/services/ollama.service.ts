@@ -198,15 +198,50 @@ export class OllamaService implements OnApplicationBootstrap {
       [
         {
           role: 'user',
-          content:
-            'Describe this video frame for a search index in 2-4 sentences: setting, people, objects and actions. ' +
-            'Then write "Text on screen:" followed by every piece of visible text transcribed exactly ' +
-            '(slide titles, bullet points, numbers, code, UI labels), or "none".' +
-            context,
+          content: describePrompt('video frame') + context,
           images: [imageBase64],
         },
       ],
       { maxTokens: 320, temperature: 0.1 },
+    );
+  }
+
+  /**
+   * Describes a shared image (screenshot, photo, slide) for the search index,
+   * with its text transcribed. A longer reply than a keyframe's: the image is
+   * the whole item, not one moment of a recording.
+   */
+  describeImage(imageBase64: string): Promise<string> {
+    return this.complete(
+      [
+        {
+          role: 'user',
+          content: describePrompt('image'),
+          images: [imageBase64],
+        },
+      ],
+      { maxTokens: 640, temperature: 0.1 },
+    );
+  }
+
+  /**
+   * OCR for a scanned page (a PDF page with no text layer): its text,
+   * transcribed in reading order. A page with no text is described instead.
+   */
+  readPage(imageBase64: string): Promise<string> {
+    return this.complete(
+      [
+        {
+          role: 'user',
+          content:
+            'Transcribe all the text on this page exactly, in reading order. ' +
+            'Keep headings, list items and table rows on their own lines; separate table cells with " | ". ' +
+            'Do not summarize, translate or add anything. ' +
+            'If the page has no text, write one sentence describing it instead.',
+          images: [imageBase64],
+        },
+      ],
+      { maxTokens: 1500, temperature: 0 },
     );
   }
 
@@ -295,6 +330,19 @@ export class OllamaService implements OnApplicationBootstrap {
       throw new Error(`Ollama ${path}: ${res.status} ${await res.text()}`);
     return (await res.json()) as T;
   }
+}
+
+/**
+ * The vision prompt for indexing a picture. It asks for on-screen text
+ * verbatim, because slides and UI text are often never spoken or written
+ * anywhere else.
+ */
+function describePrompt(what: 'video frame' | 'image'): string {
+  return (
+    `Describe this ${what} for a search index in 2-4 sentences: setting, people, objects and actions. ` +
+    'Then write "Text on screen:" followed by every piece of visible text transcribed exactly ' +
+    '(slide titles, bullet points, numbers, code, UI labels), or "none".'
+  );
 }
 
 /** One NDJSON line of /api/chat as stream events (none for a blank line). */
