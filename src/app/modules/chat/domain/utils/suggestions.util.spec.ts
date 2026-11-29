@@ -1,4 +1,6 @@
 import {
+  aboutFiles,
+  CONVERSATION_SUGGESTIONS_PROMPT,
   cosine,
   dropNearDuplicates,
   inventorySuggestions,
@@ -177,6 +179,42 @@ describe('suggestionsContext', () => {
       'Question: Q?\n\nAnswer: A.\n\nExcerpts:\n[1] policy.txt: Line one. Line two.\n\n' +
         'Already asked (do not suggest these again, even reworded):\n- Q?\n- Earlier?',
     );
+  });
+});
+
+describe('suggestionsContext without excerpts', () => {
+  it('is the exchange and what was asked, with no excerpts section', () => {
+    expect(
+      suggestionsContext('What is 12 times 7?', '84.', [], ['Earlier?']),
+    ).toBe(
+      'Question: What is 12 times 7?\n\nAnswer: 84.\n\n' +
+        'Already asked (do not suggest these again, even reworded):\n- What is 12 times 7?\n- Earlier?',
+    );
+  });
+});
+
+describe('CONVERSATION_SUGGESTIONS_PROMPT', () => {
+  it('keeps to the conversation, never the files, and stays quiet on small talk', () => {
+    expect(CONVERSATION_SUGGESTIONS_PROMPT).toContain(
+      'continuing the topic of the conversation',
+    );
+    expect(CONVERSATION_SUGGESTIONS_PROMPT).toContain(
+      "Never mention the user's files",
+    );
+    expect(CONVERSATION_SUGGESTIONS_PROMPT).toContain(
+      'only greetings, thanks or small talk, reply with an empty list',
+    );
+  });
+});
+
+describe('aboutFiles', () => {
+  it("spots follow-ups about the user's files, not the verb 'file'", () => {
+    expect(aboutFiles('How can I help you with your documents?')).toBe(true);
+    expect(aboutFiles('Do you need help analyzing your data?')).toBe(true);
+    expect(aboutFiles('Can you summarize the files?')).toBe(true);
+    expect(aboutFiles('What did I upload last week?')).toBe(true);
+    expect(aboutFiles('How do I file a claim?')).toBe(false);
+    expect(aboutFiles('Why was Canberra chosen as the capital?')).toBe(false);
   });
 });
 

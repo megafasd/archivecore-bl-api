@@ -10,6 +10,10 @@ import { IMessageService } from 'src/app/modules/conversation/domain/interfaces/
 import { IDocumentService } from 'src/app/modules/document/domain/interfaces/document-service.interface';
 import type { AnswerEvent } from '../types/answer-event.types';
 import { NO_CONTEXT_NOTE } from '../utils/prompt-builder.util';
+import {
+  CONVERSATION_SUGGESTIONS_PROMPT,
+  SUGGESTIONS_PROMPT,
+} from '../utils/suggestions.util';
 import { ChatService } from './chat.service';
 
 const CONV = 'c1';
@@ -104,6 +108,10 @@ describe('ChatService.answer', () => {
       /** This chat's attachments. */
       attached?: Partial<Document>[];
       getDocument?: jest.Mock;
+      /** The router's route (default "content"). */
+      route?: string;
+      /** Turns follow-up suggestions on; the model replies with these. */
+      suggestions?: string[];
     } = {},
   ) => {
     const created: { role: string; content: string }[] = [];
@@ -142,18 +150,34 @@ describe('ChatService.answer', () => {
           ]),
     };
     const ollama = {
-      complete: jest.fn().mockResolvedValue(
-        JSON.stringify({
-          route: 'content',
-          corrects_file: false,
-          wrong: '',
-          right: '',
-          fact: '',
-          query: 'q',
-          file: 'none',
-        }),
+      // The router, or (for a suggestions prompt) the follow-ups.
+      complete: jest.fn((messages: { content: string }[]) =>
+        Promise.resolve(
+          messages[0].content.startsWith('Suggest')
+            ? JSON.stringify({ suggestions: over.suggestions ?? [] })
+            : JSON.stringify({
+                route: over.route ?? 'content',
+                corrects_file: false,
+                wrong: '',
+                right: '',
+                fact: '',
+                query: 'q',
+                file: 'none',
+              }),
+        ),
       ),
       embedQuery: jest.fn().mockResolvedValue([0.1, 0.2]),
+      // One direction per distinct text: only a repeated text is a duplicate.
+      embedDocuments: jest.fn((texts: string[]) =>
+        Promise.resolve(
+          texts.map((t) => {
+            const v = new Array<number>(97).fill(0);
+            v[[...t].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) % 97, 7)] =
+              1;
+            return v;
+          }),
+        ),
+      ),
       chatStream: jest.fn(async function* (messages: { content: string }[]) {
         streamed = messages;
         yield { type: 'token', text: 'Hello [1]' };
@@ -164,7 +188,10 @@ describe('ChatService.answer', () => {
       enabled: over.rerank !== undefined,
       rerank: jest.fn().mockResolvedValue(over.rerank ?? null),
     };
-    const config = { ...loadConfig({}), suggestionsEnabled: false };
+    const config = {
+      ...loadConfig({}),
+      suggestionsEnabled: over.suggestions !== undefined,
+    };
     const service = new ChatService(
       config,
       {
@@ -509,6 +536,87 @@ describe('ChatService.answer', () => {
     });
     await t.run(new AbortController().signal, 'summarize this', ['n1']);
     expect(t.prompt()).not.toContain('could not be read');
+  });
+
+  describe('follow-up suggestions', () => {
+    const promptOf = (t: { ollama: { complete: jest.Mock } }) => {
+      const calls = t.ollama.complete.mock.calls as [{ content: string }[]][];
+      return calls
+        .map(([m]) => m[0].content)
+        .find((c) => c.startsWith('Suggest'));
+    };
+    const itemsOf = (events: AnswerEvent[]) => {
+      const e = events.find((x) => x.event === 'suggestions');
+      return e?.event === 'suggestions' ? e.data.items : null;
+    };
+
+    it('come from the conversation for a general question (no files)', async () => {
+      const t = setup({
+        route: 'general',
+        suggestions: ['Why was Canberra chosen?', 'What are the main cities?'],
+      });
+      const events = await t.run(
+        undefined,
+        'What is the capital of Australia?',
+      );
+      expect(promptOf(t)).toBe(CONVERSATION_SUGGESTIONS_PROMPT);
+      expect(itemsOf(events)).toEqual([
+        'Why was Canberra chosen?',
+        'What are the main cities?',
+      ]);
+    });
+
+    it('come from the conversation when a content answer used no files', async () => {
+      const t = setup({
+        rerank: [0.01, 0.01, 0.01],
+        suggestions: ['Why was Canberra chosen?'],
+      });
+      const events = await t.run(
+        undefined,
+        'what is the capital of australia?',
+      );
+      expect(promptOf(t)).toBe(CONVERSATION_SUGGESTIONS_PROMPT);
+      expect(itemsOf(events)).toEqual(['Why was Canberra chosen?']);
+    });
+
+    it('stay grounded in the files when the answer used them', async () => {
+      const t = setup({
+        rerank: [0.9, 0.9, 0.9],
+        suggestions: ['Who wrote it?'],
+      });
+      await t.run();
+      expect(promptOf(t)).toBe(SUGGESTIONS_PROMPT);
+    });
+
+    it('never name a file the chat has not referenced', async () => {
+      const t = setup({
+        route: 'general',
+        suggestions: ['Summarize secret-plans.pdf', 'Why was Canberra chosen?'],
+      });
+      const events = await t.run(
+        undefined,
+        'What is the capital of Australia?',
+      );
+      expect(itemsOf(events)).toEqual(['Why was Canberra chosen?']);
+    });
+
+    it('drop follow-ups about files the conversation never used', async () => {
+      const t = setup({
+        route: 'general',
+        suggestions: [
+          'How can I help you with your documents?',
+          'Do you need help analyzing your data?',
+        ],
+      });
+      const events = await t.run(undefined, 'hello');
+      expect(itemsOf(events)).toBeNull();
+    });
+
+    it('send nothing when the model suggests nothing (a chat that is only "hello")', async () => {
+      const t = setup({ route: 'general', suggestions: [] });
+      const events = await t.run(undefined, 'hello');
+      expect(itemsOf(events)).toBeNull();
+    });
   });
 
   it('saves the partial answer when the client disconnects mid-stream', async () => {

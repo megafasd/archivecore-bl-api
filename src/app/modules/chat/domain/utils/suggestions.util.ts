@@ -131,6 +131,38 @@ Rules:
 - Refer to an item by its filename when you name it.
 Reply as JSON: {"suggestions": ["...", "...", "..."]}.`;
 
+/**
+ * Follow-ups for an answer that used none of the user's files (general
+ * questions, small talk, creative writing). Before, such answers got no
+ * suggestions and the chips stayed on the generic starters chat after chat.
+ * Measured against qwen3.5:4b (8 conversations, 3 runs): on-topic follow-ups
+ * for questions, none for a chat that is only "hello"; after "thanks" in a
+ * chat with a topic, it carries the topic on. Repeats of asked questions are
+ * left to dropNearDuplicates, as for SUGGESTIONS_PROMPT.
+ */
+export const CONVERSATION_SUGGESTIONS_PROMPT = `Suggest ${MAX_SUGGESTIONS} short follow-up questions the user might ask next, continuing the topic of the conversation.
+Rules:
+- Each must be answerable from general knowledge.
+- Never suggest something already asked, even with different words. Each suggestion must go further: a specific detail, a related point, or a next step.
+- Under 60 characters each, phrased as the user would type them, in the user's language.
+- Never mention the user's files, uploads, documents or collection.
+- If the conversation is only greetings, thanks or small talk, reply with an empty list.
+Reply as JSON: {"suggestions": ["...", "...", "..."]}.`;
+
+/**
+ * A follow-up about the user's files, uploads or data. Without excerpts the
+ * conversation never touched them, so such a suggestion is dropped: asked to
+ * stay quiet after "hello", the model still offered "How can I help you with
+ * your documents?" (the greeting's answer had offered help with files).
+ */
+// "your documents", "the files", "your data", or words always about storage;
+// not the verb in "How do I file a claim?".
+const ABOUT_FILES =
+  /\b(your|my|the|these|those|uploaded|shared)\s+(files?|documents?|uploads?|attachments?|recordings?|data|material|notes|items|collection|archive)\b|\b(upload|uploads|uploaded|attachments?|archive)\b/i;
+export function aboutFiles(suggestion: string): boolean {
+  return ABOUT_FILES.test(suggestion);
+}
+
 /** JSON schema for Ollama structured output. */
 export const SUGGESTIONS_FORMAT = {
   type: 'object',
@@ -314,7 +346,8 @@ export function suggestionsContext(
   const asked = [question, ...askedBefore].map((q) => `- ${q}`).join('\n');
   return (
     `Question: ${question}\n\nAnswer: ${answer.slice(0, 800)}\n\n` +
-    `Excerpts:\n${list}\n\n` +
+    // Without excerpts (an answer from general knowledge) the conversation is all there is.
+    (excerpts.length ? `Excerpts:\n${list}\n\n` : '') +
     `Already asked (do not suggest these again, even reworded):\n${asked}`
   );
 }

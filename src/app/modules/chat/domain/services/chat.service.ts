@@ -69,6 +69,8 @@ import {
   parseSuggestions,
   SUGGESTIONS_FORMAT,
   SUGGESTIONS_PROMPT,
+  CONVERSATION_SUGGESTIONS_PROMPT,
+  aboutFiles,
   suggestionsContext,
 } from '../utils/suggestions.util';
 
@@ -464,8 +466,10 @@ export class ChatService extends IChatService {
       let items: string[] = [];
       if (route === 'inventory') {
         items = inventorySuggestions(inventory ?? []);
-      } else if (route === 'content') {
-        // Grounded in what the answer cited; if it cited nothing, in what it was given.
+      } else {
+        // Grounded in what the answer cited; if it cited nothing, in what it was
+        // given; with no excerpts at all (the general route, or an answer from
+        // general knowledge), in the conversation itself.
         const cited = prompt.used.filter((h) =>
           citations.some((c) => c.n === h.n && c.cited),
         );
@@ -495,8 +499,9 @@ export class ChatService extends IChatService {
   }
 
   /**
-   * Three follow-up questions grounded in the given excerpts, none of them a
-   * question already asked (word for word or reworded: checked by embedding
+   * Three follow-up questions grounded in the given excerpts (or, without any,
+   * in the conversation), none of them a question already asked (word for word
+   * or reworded: checked by embedding
    * similarity, each asked question resolved to the items it was about). Any
    * failure, or the whole step taking over SUGGESTIONS_TIMEOUT_MS, means no
    * suggestions, never an error.
@@ -512,13 +517,16 @@ export class ChatService extends IChatService {
   }): Promise<string[]> {
     const { question, answer, excerpts, askedBefore, askedNow, referenced } =
       input;
-    if (excerpts.length === 0) return [];
+    // No excerpts: suggest from the conversation (CONVERSATION_SUGGESTIONS_PROMPT).
+    const system = excerpts.length
+      ? SUGGESTIONS_PROMPT
+      : CONVERSATION_SUGGESTIONS_PROMPT;
     const startedAt = Date.now();
     let timer: NodeJS.Timeout | undefined;
     const work = async () => {
       const reply = await this.ollama.complete(
         [
-          { role: 'system', content: SUGGESTIONS_PROMPT },
+          { role: 'system', content: system },
           {
             role: 'user',
             content: suggestionsContext(
@@ -537,7 +545,10 @@ export class ChatService extends IChatService {
       ]).filter((s) => {
         const other = namesUnreferencedItem(s, referenced);
         if (other) this.logger.log(`suggestion dropped (other item): "${s}"`);
-        return !other;
+        // From the conversation alone, nothing may steer to files it never used.
+        const files = !excerpts.length && aboutFiles(s);
+        if (files) this.logger.log(`suggestion dropped (about files): "${s}"`);
+        return !other && !files;
       });
       return dropNearDuplicates(
         candidates,

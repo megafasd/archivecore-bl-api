@@ -3,6 +3,29 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.7] - 2026-11-29
+
+### Summary
+Follow-up suggestions for conversations that do not use the user's files.
+
+### Added
+- **`CONVERSATION_SUGGESTIONS_PROMPT`:** follow-ups from the conversation itself, for an answer that used no excerpts (the general route, or an answer from general knowledge). Before, such answers got no suggestions, and the chips stayed on the generic starters chat after chat.
+
+### Changed
+- **Follow-up suggestions** are made on every route but inventory: from the cited or used excerpts as before, and from the conversation when there are none. In that mode a suggestion about the user's files, documents, uploads or data is dropped (`aboutFiles`), and a chat that is only small talk gets none, so the starters stay (after "hello" the model had offered "How can I help you with your documents?").
+
+### Fixed
+N/A
+
+### Deprecated
+N/A
+
+### Removed
+N/A
+
+### Security
+N/A
+
 ## [1.3.6] - 2026-11-29
 
 ### Summary
