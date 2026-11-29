@@ -3,6 +3,29 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.5] - 2026-11-29
+
+### Summary
+Camera photos ingest.
+
+### Added
+N/A
+
+### Changed
+- **An image that cannot be converted** fails with "The image could not be read; the file may be damaged or not an image"; ffmpeg's own message goes to the log.
+
+### Fixed
+- **Photos failed to ingest** (ENOENT on `frames/<id>/0.jpg`). A still was prepared with the video keyframe command, which seeks first (`-ss 0`); on a single camera JPEG (6240x4160, yuvj422p) that skipped the only frame, and ffmpeg exited 0 having written nothing. Stills are now taken without a seek, and `extractFrame` fails plainly when ffmpeg writes no image.
+
+### Deprecated
+N/A
+
+### Removed
+N/A
+
+### Security
+N/A
+
 ## [1.3.4] - 2026-11-29
 
 ### Summary

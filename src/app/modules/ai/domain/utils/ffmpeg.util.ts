@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { stat } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { loadConfig } from 'src/app/common/configs/app.config';
 import {
@@ -128,15 +129,42 @@ export async function detectSceneCuts(
 }
 
 /** Grabs one frame as a JPEG, scaled so the vision model gets a sensible size. */
-export function extractFrame(
+export async function extractFrame(
   input: string,
-  atMs: number,
+  atMs: number | null,
   outputJpg: string,
   width = 768,
-) {
-  return ffmpeg([
-    '-ss',
-    (atMs / 1000).toFixed(3),
+): Promise<void> {
+  await ffmpeg(frameArgs(input, atMs, outputJpg, width));
+  // ffmpeg can exit 0 having written nothing ("Output file is empty, nothing
+  // was encoded"); fail here, plainly, rather than on reading it later.
+  const size = await stat(outputJpg).then(
+    (s) => s.size,
+    () => 0,
+  );
+  if (size === 0)
+    throw new Error(
+      atMs === null
+        ? 'The image could not be converted'
+        : `No frame could be taken at ${(atMs / 1000).toFixed(1)} s`,
+    );
+}
+
+/**
+ * ffmpeg arguments for one JPEG at most `width` wide. `atMs` null is a still
+ * image (a photo, a screenshot): no seek. Seeking to 0 before the input is
+ * harmless on a video, but on a single camera JPEG (one frame lasting 0.04 s,
+ * 6240x4160 yuvj422p) it skipped the only frame, and the photo failed to
+ * ingest.
+ */
+export function frameArgs(
+  input: string,
+  atMs: number | null,
+  outputJpg: string,
+  width: number,
+): string[] {
+  return [
+    ...(atMs === null ? [] : ['-ss', (atMs / 1000).toFixed(3)]),
     '-i',
     input,
     '-frames:v',
@@ -146,7 +174,7 @@ export function extractFrame(
     '-q:v',
     '3',
     outputJpg,
-  ]);
+  ];
 }
 
 /**

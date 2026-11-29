@@ -237,7 +237,15 @@ export class IngestionPipelineService extends IIngestionPipelineService {
     const framesDir = this.storage.framesDir(doc.id);
     await mkdir(framesDir, { recursive: true });
     const frame = join(framesDir, '0.jpg');
-    await extractFrame(source, 0, frame, 1024);
+    // A still: no seek. ffmpeg's own words ("Cannot determine format of input
+    // stream 0:0 after EOF") reach the user and the model, so say it plainly
+    // and keep the detail in the log.
+    await extractFrame(source, null, frame, 1024).catch((e: Error) => {
+      this.logger.warn(`${doc.filename}: ${e.message}`);
+      throw new Error(
+        'The image could not be read; the file may be damaged or not an image',
+      );
+    });
 
     await this.setStatus(doc, 'captioning', { progress: 0 });
     const image = (await readFile(frame)).toString('base64');
