@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [1.3.4] - 2026-11-29
 
 ### Summary
-Comparing two library items works: an item is named by a part of its file name, and each named item gets its own chunks. The no-excerpt note no longer lets the model deny what a file contains.
+Comparing two library items works: an item is named by a part of its file name, and each named item gets its own chunks. With the reranker on, a chunk holding a code the question names is no longer dropped. The no-excerpt note no longer lets the model deny what a file contains.
 
 ### Added
 N/A
@@ -17,7 +17,7 @@ N/A
 - **The no-excerpt mention note** speaks of the passages the search returned, never of a file's contents, and suggests asking about the file directly. "Say the files do not cover it" had the model claim a song file had no lyrics.
 
 ### Fixed
-N/A
+- **Reranker and exact codes:** with reranker scores, a top `RAG_KEYWORD_KEEP` full-text match holding a term of the question with a digit (GEN-50917, INV-55120) is kept whatever its score, ahead of the reranked chunks (`keptBy: keyword`). A code in one sentence of a chunk about other things scored 0.047 (0.999 for the sentence alone), and "What is GEN-50917?" was answered "I don't know". Names and acronyms are not covered, so stray excerpts stay out.
 
 ### Deprecated
 N/A

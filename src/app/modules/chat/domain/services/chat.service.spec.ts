@@ -273,18 +273,19 @@ describe('ChatService.answer', () => {
   });
 
   it('with no excerpt, says which files mention the question’s names instead of "nothing is relevant"', async () => {
+    // A name, not a code: a chunk holding a code would be kept (keyword rule).
     const t = setup({ rerank: [0.01, 0.01, 0.01] });
     const events = await t.run(
       new AbortController().signal,
-      'Who leads the HERON-42 project?',
+      'Who leads the Heron project?',
     );
     const retrieval = events.find((e) => e.event === 'retrieval')!.data;
     expect(retrieval.hits.every((h) => h.n === null)).toBe(true);
     expect(retrieval.mentions).toEqual([
-      { filename: 'song.txt', terms: ['HERON-42'] },
+      { filename: 'song.txt', terms: ['Heron'] },
     ]);
     expect(t.prompt()).toContain(
-      '(Search found song.txt, which mentions HERON-42, but none of the passages it returned answers this question.',
+      '(Search found song.txt, which mentions Heron, but none of the passages it returned answers this question.',
     );
     expect(t.prompt()).not.toContain(NO_CONTEXT_NOTE);
   });
@@ -369,6 +370,20 @@ describe('ChatService.answer', () => {
     const [a, b] = [used[0].split('-')[0], used[1].split('-')[0]];
     expect(a).not.toBe(b);
     expect(used).toEqual([1, 2, 3].flatMap((n) => [`${a}-${n}`, `${b}-${n}`]));
+  });
+
+  it('with the reranker on, keeps the chunk holding a code the question names', async () => {
+    const t = setup({ rerank: [0.01, 0.01, 0.01] });
+    const events = await t.run(
+      new AbortController().signal,
+      'Who leads the HERON-42 project?',
+    );
+    const retrieval = events.find((e) => e.event === 'retrieval')!.data;
+    expect(retrieval.hits.find((h) => h.chunkId === 'k2')).toMatchObject({
+      keptBy: 'keyword',
+      reason: 'used',
+    });
+    expect(retrieval.mentions).toEqual([]);
   });
 
   it('saves the partial answer when the client disconnects mid-stream', async () => {

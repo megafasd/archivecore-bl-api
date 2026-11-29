@@ -6,7 +6,9 @@ import type { KeptBy } from './views.util';
  * - Chunks of a file the user points at always count (similarity cannot tell
  *   "summarize this file" from an unrelated question) and come first.
  * - With reranker scores, another chunk counts when the cross-encoder scores
- *   it at least `rerankMinScore`, best first.
+ *   it at least `rerankMinScore`, best first; and, before those, a top
+ *   `keywordKeep` full-text match holding a code of the question (a term with
+ *   a digit), whatever its score.
  * - Without them (reranker off or down), it counts when its cosine similarity
  *   clears `minSimilarity`, or when it is among the best `keywordKeep`
  *   full-text matches *and* contains a distinctive term of the question (a
@@ -64,31 +66,47 @@ export function selectRelevant<T extends Scored>(
 
   let others = dedupe(hits).filter((h) => !focusIds.has(idOf(h)));
   const { rerank } = opts;
-  const kept: T[] = [];
+  let kept: T[] = [];
+  const containsAny = (terms: string[]) => (h: T) => {
+    const text = ` ${normalized(h.chunk?.content ?? '')} `;
+    return terms.some((t) => text.includes(` ${t} `));
+  };
+  const isTopKeyword = (h: T) =>
+    h.textRank >= 1 && h.textRank <= opts.keywordKeep;
   if (rerank) {
     const score = (h: T) => rerank.get(idOf(h)) ?? -Infinity;
     others = [...others].sort((a, b) => score(b) - score(a));
+    // A code the question names (GEN-50917, INV-55120: a term with a digit)
+    // in a top full-text match is kept whatever its score, and first: the
+    // cross-encoder scores the whole chunk, and one sentence holding the code
+    // in a chunk about other things scored 0.047 (the sentence alone: 0.999).
+    // Only codes: names and acronyms ("March", "NASA") would let in the stray
+    // excerpts the reranker exists to drop.
+    const codes = (opts.keywordTerms ?? [])
+      .filter((t) => /\p{N}/u.test(t))
+      .map(normalized)
+      .filter(Boolean);
+    const hasCode = containsAny(codes);
+    const byCode: T[] = [];
     for (const h of others) {
-      if (score(h) >= opts.rerankMinScore) {
+      if (codes.length && isTopKeyword(h) && hasCode(h)) {
+        byCode.push(h);
+        keptBy.set(idOf(h), 'keyword');
+      } else if (score(h) >= opts.rerankMinScore) {
         kept.push(h);
         keptBy.set(idOf(h), 'rerank');
       }
     }
+    kept = [...byCode, ...kept];
   } else {
-    const terms = (opts.keywordTerms ?? []).map(normalized).filter(Boolean);
-    const hasTerm = (h: T) => {
-      const text = ` ${normalized(h.chunk?.content ?? '')} `;
-      return terms.some((t) => text.includes(` ${t} `));
-    };
+    const hasTerm = containsAny(
+      (opts.keywordTerms ?? []).map(normalized).filter(Boolean),
+    );
     for (const h of others) {
       if (h.similarity >= opts.minSimilarity) {
         kept.push(h);
         keptBy.set(idOf(h), 'similarity');
-      } else if (
-        h.textRank >= 1 &&
-        h.textRank <= opts.keywordKeep &&
-        hasTerm(h)
-      ) {
+      } else if (isTopKeyword(h) && hasTerm(h)) {
         kept.push(h);
         keptBy.set(idOf(h), 'keyword');
       }

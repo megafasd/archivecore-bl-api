@@ -105,6 +105,65 @@ describe('selectRelevant with reranker scores', () => {
     expect(m.all.map((h) => h.chunk.id)).toEqual(['b', 'c', 'a']);
   });
 
+  it('keeps a top keyword match holding a code of the question whatever its score, first', () => {
+    const long =
+      'Section 233b. The generator contract is GEN-50917. Routine items followed.';
+    const rerank = new Map([
+      ['code', 0.047],
+      ['b', 0.9],
+    ]);
+    const m = selectRelevant([hit('b', 0.6), hit('code', 0.3, 1, long)], [], {
+      ...opts,
+      rerank,
+      keywordTerms: ['GEN-50917'],
+    });
+    expect(m.relevant.map((h) => h.chunk.id)).toEqual(['code', 'b']);
+    expect(m.keptBy.get('code')).toBe('keyword');
+    expect(m.keptBy.get('b')).toBe('rerank');
+  });
+
+  it('keeps the code match even when the reranker fills every slot', () => {
+    const rerank = new Map([
+      ['r1', 0.9],
+      ['r2', 0.8],
+      ['code', 0.01],
+    ]);
+    const m = selectRelevant(
+      [
+        hit('r1', 0.6),
+        hit('r2', 0.6),
+        hit('code', 0.3, 2, 'ticket WO-83316 here'),
+      ],
+      [],
+      { ...opts, rerank, topK: 2, keywordTerms: ['WO-83316'] },
+    );
+    expect(m.relevant.map((h) => h.chunk.id)).toEqual(['code', 'r1']);
+  });
+
+  it('does not keep names or acronyms on their keyword rank alone', () => {
+    const rerank = new Map([['m', 0.01]]);
+    const m = selectRelevant(
+      [hit('m', 0.4, 1, 'launch moved to March, NASA said')],
+      [],
+      {
+        ...opts,
+        rerank,
+        keywordTerms: ['March', 'NASA'],
+      },
+    );
+    expect(m.relevant).toEqual([]);
+  });
+
+  it('needs a top full-text rank for the code rule too', () => {
+    const rerank = new Map([['c', 0.01]]);
+    const m = selectRelevant([hit('c', 0.4, 9, 'GEN-50917')], [], {
+      ...opts,
+      rerank,
+      keywordTerms: ['GEN-50917'],
+    });
+    expect(m.relevant).toEqual([]);
+  });
+
   it('still lets focus chunks through, in their own order', () => {
     const rerank = new Map([['f2', 0.9]]);
     const m = selectRelevant([], [hit('f1', 0.1), hit('f2', 0.1)], {
