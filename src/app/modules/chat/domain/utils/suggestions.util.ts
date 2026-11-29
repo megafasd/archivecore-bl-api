@@ -23,11 +23,37 @@ export const MAX_ASKED_BEFORE = 5;
  */
 export const SUGGESTION_DUPLICATE_SIMILARITY = 0.75;
 
+/**
+ * Follow-ups must be about what the items say or show, never about the archive
+ * list itself (the user asked for that). A candidate this close (cosine) to one
+ * of the anchors below is dropped. Best similarity to an anchor, measured:
+ *   archive questions: 0.559 0.648 0.709 0.719 0.741 0.752 0.762 0.798 0.805 0.815
+ *   content follow-ups: 0.319 .. 0.507, plus two that name "files"/"recordings"
+ *     but ask about content: "Which files mention leave?" 0.626 and "Does any
+ *     recording mention the launch date?" 0.628
+ * 0.65 keeps every content follow-up and drops 8 of the 10 archive questions;
+ * the two below it ("Show me all my audio files" 0.648, "What else have I
+ * shared besides this song?" 0.559) are left to the prompt rule. Losing a good
+ * follow-up is the worse mistake, so the cut sits above the content group.
+ */
+export const ARCHIVE_QUESTION_SIMILARITY = 0.65;
+
+/** What "a question about the archive list" looks like, for the filter above. */
+export const ARCHIVE_QUESTIONS = [
+  'What files have I uploaded?',
+  'What else is in the archive?',
+  'How many items do I have?',
+  'What kinds of files are there?',
+  'List everything I have shared.',
+  'Which recordings do I have?',
+];
+
 export const SUGGESTIONS_PROMPT = `Suggest ${MAX_SUGGESTIONS} short follow-up questions the user might ask next.
 Rules:
 - Each must be answerable from the excerpts shown.
 - Never suggest something already asked, even with different words or with the item's title. Each suggestion must go further: a specific detail, a related point, or a comparison.
 - Under 60 characters each, phrased as the user would type them, in the user's language.
+- Never ask about the collection itself (which items exist, how many, what kinds, what else there is, what was uploaded or shared); ask only about what the items say or show.
 - Refer to an item by its filename when you name it.
 Reply as JSON: {"suggestions": ["...", "...", "..."]}.`;
 
@@ -84,32 +110,64 @@ export function cosine(a: number[], b: number[]): number {
   return na && nb ? dot / Math.sqrt(na * nb) : 0;
 }
 
+export type DropReason = 'duplicate' | 'archive';
+
 /**
- * Keeps candidates, in order, that are not the same question as an asked one
- * or as a candidate already kept, by embedding similarity. One embedding call
- * for everything.
+ * Keeps candidates, in order, that are neither the same question as an asked
+ * one or a candidate already kept (`threshold`), nor a question about the
+ * archive list (`avoid` anchors, `avoidThreshold`), by embedding similarity.
+ * One embedding call for everything.
  */
 export async function dropNearDuplicates(
   candidates: string[],
   asked: string[],
   embed: (texts: string[]) => Promise<number[][]>,
-  threshold = SUGGESTION_DUPLICATE_SIMILARITY,
-  max = MAX_SUGGESTIONS,
-  /** Called for each dropped candidate with the text it matched (for logs). */
-  onDrop?: (text: string, similarity: number, matched: string) => void,
+  options: {
+    threshold?: number;
+    max?: number;
+    avoid?: string[];
+    avoidThreshold?: number;
+    /** Called for each dropped candidate, with why and what it matched (for logs). */
+    onDrop?: (
+      text: string,
+      reason: DropReason,
+      similarity: number,
+      matched: string,
+    ) => void;
+  } = {},
 ): Promise<string[]> {
+  const {
+    threshold = SUGGESTION_DUPLICATE_SIMILARITY,
+    max = MAX_SUGGESTIONS,
+    avoid = [],
+    avoidThreshold = ARCHIVE_QUESTION_SIMILARITY,
+    onDrop,
+  } = options;
   if (candidates.length === 0) return [];
-  const vectors = await embed([...asked, ...candidates]);
+  const vectors = await embed([...asked, ...avoid, ...candidates]);
   const against = vectors.slice(0, asked.length);
   const labels = [...asked];
+  const anchors = vectors.slice(asked.length, asked.length + avoid.length);
+  const best = (vs: number[][], v: number[]) =>
+    vs.reduce(
+      (b, a, j) => {
+        const sim = cosine(a, v);
+        return sim > b.sim ? { sim, at: j } : b;
+      },
+      { sim: -1, at: -1 },
+    );
   const kept: string[] = [];
   candidates.forEach((text, i) => {
     if (kept.length >= max) return;
-    const v = vectors[asked.length + i];
-    const sims = against.map((a) => cosine(a, v));
-    const best = sims.reduce((b, x, j) => (x > sims[b] ? j : b), 0);
-    if (sims.length && sims[best] >= threshold) {
-      onDrop?.(text, sims[best], labels[best]);
+    const v = vectors[asked.length + avoid.length + i];
+    const archive = best(anchors, v);
+    if (archive.at >= 0 && archive.sim >= avoidThreshold) {
+      onDrop?.(text, 'archive', archive.sim, avoid[archive.at]);
+      return;
+    }
+    const dup = best(against, v);
+    if (dup.at >= 0 && dup.sim >= threshold) {
+      onDrop?.(text, 'duplicate', dup.sim, labels[dup.at]);
       return;
     }
     kept.push(text);

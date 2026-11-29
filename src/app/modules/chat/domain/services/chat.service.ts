@@ -39,6 +39,7 @@ import {
 } from '../utils/prompt-builder.util';
 import { resolveRoute } from '../utils/route.util';
 import {
+  ARCHIVE_QUESTIONS,
   dropNearDuplicates,
   inventorySuggestions,
   MAX_ASKED_BEFORE,
@@ -349,12 +350,13 @@ export class ChatService extends IChatService {
         candidates,
         [...askedNow, ...askedBefore],
         (texts) => this.ollama.embedDocuments(texts),
-        undefined,
-        undefined,
-        (text, sim, matched) =>
-          this.logger.log(
-            `suggestion dropped: "${text}" ~ "${matched}" (${sim.toFixed(3)})`,
-          ),
+        {
+          avoid: ARCHIVE_QUESTIONS,
+          onDrop: (text, reason, sim, matched) =>
+            this.logger.log(
+              `suggestion dropped (${reason}): "${text}" ~ "${matched}" (${sim.toFixed(3)})`,
+            ),
+        },
       );
     };
     try {

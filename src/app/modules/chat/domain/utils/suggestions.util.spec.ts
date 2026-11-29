@@ -4,6 +4,7 @@ import {
   inventorySuggestions,
   MAX_SUGGESTION_CHARS,
   parseSuggestions,
+  SUGGESTIONS_PROMPT,
   suggestionsContext,
 } from './suggestions.util';
 
@@ -80,7 +81,7 @@ describe('dropNearDuplicates', () => {
       ],
       ['what is Zip Up My Fly about?'],
       embed,
-      0.6,
+      { threshold: 0.6 },
     );
     expect(out).toEqual(['Who shares the car?']);
   });
@@ -90,10 +91,39 @@ describe('dropNearDuplicates', () => {
       ['Who shares the car?', 'What is "Zip Up My Fly" about?'],
       [],
       embed,
-      0.99,
-      1,
+      { threshold: 0.99, max: 1 },
     );
     expect(out).toEqual(['Who shares the car?']);
+  });
+
+  it('drops questions about the archive list, saying why', async () => {
+    const vectors: Record<string, number[]> = {
+      'What files have I uploaded?': [0, 0, 1],
+      'What other songs are in my archive?': [0, 0.3, 0.95], // cos 0.95 to the anchor
+      'Who shares the car?': [0, 1, 0],
+      'Is the car his?': [0.6, 0.8, 0], // close to nothing (cos 0.8 to the kept one, below 0.9)
+    };
+    const drops: string[] = [];
+    const out = await dropNearDuplicates(
+      [
+        'What other songs are in my archive?',
+        'Who shares the car?',
+        'Is the car his?',
+      ],
+      [],
+      (texts) => Promise.resolve(texts.map((t) => vectors[t])),
+      {
+        threshold: 0.9,
+        avoid: ['What files have I uploaded?'],
+        avoidThreshold: 0.65,
+        onDrop: (text, reason, sim, matched) =>
+          drops.push(`${reason}: ${text} ~ ${matched} ${sim.toFixed(2)}`),
+      },
+    );
+    expect(out).toEqual(['Who shares the car?', 'Is the car his?']);
+    expect(drops).toEqual([
+      'archive: What other songs are in my archive? ~ What files have I uploaded? 0.95',
+    ]);
   });
 
   it('does not call the embedder with nothing to check', async () => {
@@ -120,6 +150,14 @@ describe('inventorySuggestions', () => {
       ]),
     ).toEqual(['Summarize a.mp3', 'Summarize b.wav', 'Summarize c.txt']);
     expect(inventorySuggestions([])).toEqual([]);
+  });
+});
+
+describe('SUGGESTIONS_PROMPT', () => {
+  it('rules out questions about the collection itself', () => {
+    expect(SUGGESTIONS_PROMPT).toContain(
+      'Never ask about the collection itself',
+    );
   });
 });
 
