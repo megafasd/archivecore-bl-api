@@ -16,6 +16,22 @@ export const FOCUS_TOP_K = 3;
  */
 export const FOCUS_WHOLE_MAX_CHUNKS = 8;
 
+/**
+ * Several in-scope files, one list each, merged round-robin: every file's
+ * first chunk, then every file's second, and so on, each list keeping its own
+ * order. A comparison ("Paper Lantern vs Quiet Harbor") then gets chunks
+ * of both even when the prompt budget runs out early; before, larger files
+ * shared one FOCUS_TOP_K search and the better-matching file took every slot.
+ */
+export function interleave<T>(lists: T[][]): T[] {
+  const out: T[] = [];
+  const longest = Math.max(0, ...lists.map((l) => l.length));
+  for (let i = 0; i < longest; i++) {
+    for (const list of lists) if (i < list.length) out.push(list[i]);
+  }
+  return out;
+}
+
 /** A file recently sent in this chat, offered to the condense step by name. */
 export interface SentFile {
   documentId: string;

@@ -21,6 +21,51 @@ function withoutExtension(filename: string): string {
   return filename.replace(/\.[a-z0-9]{1,8}$/i, '');
 }
 
+/** One-word name parts that say what kind of take a file is, not which. */
+const GENERIC_PARTS = new Set([
+  'live',
+  'remix',
+  'demo',
+  'final',
+  'edit',
+  'version',
+  'acoustic',
+  'remastered',
+  'remaster',
+  'instrumental',
+  'cover',
+  'official',
+  'audio',
+  'video',
+  'lyrics',
+  'copy',
+  'draft',
+  'mix',
+  'extended',
+  'radio',
+]);
+
+/**
+ * The parts of a name joined by a spaced dash, which name the item on their
+ * own: "Quiet Harbor - The Tidewells.mp3" is asked about as "Quiet Harbor"
+ * (or "The Tidewells"), hardly ever by its whole file name. Bracketed parts
+ * ("(Official Video)") are dropped. A part needs two words, or one word of
+ * MIN_BARE_NAME characters that is not a generic one ("Live", "Remix").
+ */
+function nameParts(filename: string): string[] {
+  const parts = withoutExtension(filename)
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .split(/\s+[-–—]\s+/);
+  if (parts.length < 2) return [];
+  return parts
+    .map(words)
+    .filter((p) =>
+      p.includes(' ')
+        ? true
+        : p.length >= MIN_BARE_NAME && !GENERIC_PARTS.has(p),
+    );
+}
+
 /**
  * Ids of the documents whose filename the message mentions, with or without
  * the extension, ignoring case and punctuation, on word boundaries. Longer
@@ -41,6 +86,9 @@ export function namedItems(
         ...(bare !== full && bare.length >= MIN_BARE_NAME
           ? [{ id: d.id, phrase: bare }]
           : []),
+        ...nameParts(d.filename)
+          .filter((p) => p !== bare && p !== full)
+          .map((phrase) => ({ id: d.id, phrase })),
       ];
     })
     .filter((p) => p.phrase)

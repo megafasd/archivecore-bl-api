@@ -1,4 +1,4 @@
-import { parseCondensed, recentSentFiles } from './focus.util';
+import { interleave, parseCondensed, recentSentFiles } from './focus.util';
 
 describe('recentSentFiles', () => {
   const msg = (role: string, ...files: string[]) => ({
@@ -142,5 +142,32 @@ describe('parseCondensed', () => {
     );
     expect(r.correction).toBeNull();
     expect(r.fact).toBeNull();
+  });
+});
+
+describe('interleave', () => {
+  it('takes each list in turn, keeping each list in its own order', () => {
+    expect(
+      interleave([
+        ['a1', 'a2', 'a3'],
+        ['b1', 'b2', 'b3'],
+      ]),
+    ).toEqual(['a1', 'b1', 'a2', 'b2', 'a3', 'b3']);
+  });
+
+  it('runs on with the longer lists once a short one is used up', () => {
+    expect(interleave([['a1'], ['b1', 'b2', 'b3'], ['c1', 'c2']])).toEqual([
+      'a1',
+      'b1',
+      'c1',
+      'b2',
+      'c2',
+      'b3',
+    ]);
+  });
+
+  it('leaves one list as it is, and handles none', () => {
+    expect(interleave([['a1', 'a2']])).toEqual(['a1', 'a2']);
+    expect(interleave([])).toEqual([]);
   });
 });

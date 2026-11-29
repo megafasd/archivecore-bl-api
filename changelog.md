@@ -3,6 +3,31 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.4] - 2026-11-29
+
+### Summary
+Comparing two library items works: an item is named by a part of its file name, and each named item gets its own chunks. The no-excerpt note no longer lets the model deny what a file contains.
+
+### Added
+N/A
+
+### Changed
+- **Named items** (`namedItems`): a part of a file name joined by a spaced dash names the item on its own, so "Quiet Harbor" names `Quiet Harbor - The Tidewells.mp3`. Bracketed parts and generic one-word parts ("Live", "Remix", "Demo") are ignored. Before, only the whole name matched, and a song asked about by its title went through the relevance gate like any library chunk.
+- **In-scope items** each get their own search (`FOCUS_TOP_K` chunks each, whole small items as before), merged round-robin (`interleave`). Before, items over `FOCUS_WHOLE_MAX_CHUNKS` shared one search of `FOCUS_TOP_K`, so in "compare Paper Lantern and Quiet Harbor" the better-matching song took every slot and the other was "not in the material".
+- **The no-excerpt mention note** speaks of the passages the search returned, never of a file's contents, and suggests asking about the file directly. "Say the files do not cover it" had the model claim a song file had no lyrics.
+
+### Fixed
+N/A
+
+### Deprecated
+N/A
+
+### Removed
+N/A
+
+### Security
+N/A
+
 ## [1.3.3] - 2026-11-29
 
 ### Summary

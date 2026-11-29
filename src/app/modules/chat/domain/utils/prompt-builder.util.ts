@@ -152,17 +152,29 @@ export const NO_CONTEXT_NOTE =
  * it, answer from that" let the model invent a backstory for the private name
  * (0/5); limiting general knowledge to widely known facts, and saying the
  * name may be private, gave 20/20.
+ *
+ * "Say the files do not cover it" then went wrong the other way: asked why it
+ * would not use the lyrics of a song in the library (a follow-up whose
+ * passages were all rejected), the model said the file had no lyrics. The
+ * note now speaks of the passages this search returned, never of the file's
+ * contents, and suggests asking about the file directly: 24/25 on the four
+ * cases above plus that follow-up (5/5 without denying the lyrics, against
+ * 4/5 before).
  */
 export function mentionNote(mentions: Mention[]): string {
-  const files = mentions
-    .map((m) => `${m.terms.join(', ')} (${m.filename})`)
-    .join('; ');
+  const found = mentions
+    .map((m) => `${m.filename}, which mentions ${m.terms.join(', ')}`)
+    .join(', and ');
+  const names = mentions.map((m) => m.filename).join(', ');
+  const which = mentions.length === 1 ? names : 'these files';
+  const does = mentions.length === 1 ? 'does or does not' : 'do or do not';
   const subjects = [...new Set(mentions.flatMap((m) => m.terms))].join(', ');
   return (
-    `(The user's files mention ${files} but say nothing that answers this question. ` +
+    `(Search found ${found}, but none of the passages it returned answers this question. ` +
+    `Do not claim what ${which} ${does} contain. ` +
     `Use general knowledge only for widely known facts; ${subjects} may be private to the user, ` +
-    `so if the question is about ${subjects} itself, say the files do not cover it instead of describing it. ` +
-    'Answer without citation numbers.)'
+    `so if the question is about ${subjects} itself, say the passages found do not answer it ` +
+    `and suggest asking about ${names} directly. Answer without citation numbers.)`
   );
 }
 

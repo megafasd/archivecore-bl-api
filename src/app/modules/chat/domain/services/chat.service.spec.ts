@@ -97,7 +97,11 @@ describe('ChatService.answer', () => {
   });
 
   const setup = (
-    over: { rerank?: number[] | null; search?: jest.Mock } = {},
+    over: {
+      rerank?: number[] | null;
+      search?: jest.Mock;
+      docs?: Partial<Document>[];
+    } = {},
   ) => {
     const created: { role: string; content: string }[] = [];
     let streamed: { content: string }[] = [];
@@ -161,7 +165,9 @@ describe('ChatService.answer', () => {
     const service = new ChatService(
       config,
       {
-        listDocuments: jest.fn().mockResolvedValue([]),
+        listDocuments: jest.fn((f: { scope: string }) =>
+          Promise.resolve(f.scope === 'library' ? (over.docs ?? []) : []),
+        ),
         getDocument: jest.fn(),
       } as unknown as IDocumentService,
       chunkService as unknown as IChunkService,
@@ -278,7 +284,7 @@ describe('ChatService.answer', () => {
       { filename: 'song.txt', terms: ['HERON-42'] },
     ]);
     expect(t.prompt()).toContain(
-      "(The user's files mention HERON-42 (song.txt) but say nothing that answers this question.",
+      '(Search found song.txt, which mentions HERON-42, but none of the passages it returned answers this question.',
     );
     expect(t.prompt()).not.toContain(NO_CONTEXT_NOTE);
   });
@@ -304,6 +310,65 @@ describe('ChatService.answer', () => {
     expect(events.find((e) => e.event === 'retrieval')!.data.mentions).toEqual(
       [],
     );
+  });
+
+  it('gives each of two named songs its own chunks, by title alone, interleaved', async () => {
+    const song = (id: string, filename: string, chunkCount: number) => ({
+      id,
+      filename,
+      chunkCount,
+      status: 'ready',
+      scope: 'library',
+      modality: 'audio',
+      createdAt: '2026-11-29T00:00:00Z',
+    });
+    const hitsOf = (doc: string, filename: string) =>
+      [1, 2, 3].map((n) => ({
+        ...chunkHit(`${doc}-${n}`, `${filename} line ${n}`, 0.3),
+        chunk: {
+          ...chunkHit('', '', 0).chunk,
+          id: `${doc}-${n}`,
+          documentId: doc,
+        },
+        filename,
+      }));
+    const search = jest.fn((q: { documentIds: string[]; topK: number }) =>
+      Promise.resolve(
+        q.documentIds.length === 1
+          ? q.documentIds[0] === 'ml'
+            ? hitsOf('ml', 'Paper Lantern.mp3')
+            : hitsOf('et', 'Quiet Harbor - The Tidewells.mp3')
+          : [],
+      ),
+    );
+    const t = setup({
+      rerank: [],
+      search,
+      docs: [
+        song('ml', 'Paper Lantern.mp3', 9),
+        song('et', 'Quiet Harbor - The Tidewells.mp3', 17),
+      ],
+    });
+    const events = await t.run(
+      new AbortController().signal,
+      'Compare the songs Paper Lantern and Quiet Harbor.',
+    );
+    // One search per song, each for its own FOCUS_TOP_K (3).
+    const perFile = search.mock.calls
+      .map(([q]) => q)
+      .filter((q) => q.documentIds.length === 1);
+    expect(perFile.map((q) => [q.documentIds[0], q.topK]).sort()).toEqual([
+      ['et', 3],
+      ['ml', 3],
+    ]);
+    // In the prompt the songs alternate (whichever was named first leads).
+    const used = events
+      .find((e) => e.event === 'retrieval')!
+      .data.hits.filter((h) => h.n !== null)
+      .map((h) => h.chunkId);
+    const [a, b] = [used[0].split('-')[0], used[1].split('-')[0]];
+    expect(a).not.toBe(b);
+    expect(used).toEqual([1, 2, 3].flatMap((n) => [`${a}-${n}`, `${b}-${n}`]));
   });
 
   it('saves the partial answer when the client disconnects mid-stream', async () => {

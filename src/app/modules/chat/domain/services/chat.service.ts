@@ -29,6 +29,7 @@ import {
   Condensed,
   FOCUS_TOP_K,
   FOCUS_WHOLE_MAX_CHUNKS,
+  interleave,
   parseCondensed,
   recentSentFiles,
   Route,
@@ -855,7 +856,6 @@ export class ChatService extends IChatService {
       const n = chunkCount.get(id) ?? 0;
       return n > 0 && n <= FOCUS_WHOLE_MAX_CHUNKS;
     });
-    const partial = focusFileIds.filter((id) => !whole.includes(id));
     const searchIn = (
       documentIds: string[],
       topK: number,
@@ -871,25 +871,25 @@ export class ChatService extends IChatService {
     const candidates = this.reranker.enabled
       ? Math.max(this.config.rerankCandidates, this.config.topK)
       : this.config.topK;
-    const [lists, wholeHits, partialHits] = await Promise.all([
+    const [lists, perFile] = await Promise.all([
       Promise.all(queries.map((_, i) => searchIn([], candidates, i))),
-      // One search per whole item, sized to its chunk count, then put back in
-      // reading order (chunkIndex) so a summary follows the document. With
-      // hnsw.iterative_scan this returns every chunk of the item, and keeps
-      // each chunk's similarity for the retrieval panel.
+      // One search per in-scope item. A whole item is sized to its chunk
+      // count and put back in reading order (chunkIndex), so a summary follows
+      // the document; with hnsw.iterative_scan this returns every chunk and
+      // keeps each one's similarity for the retrieval panel. A larger item
+      // gets its own FOCUS_TOP_K best, so two of them are both represented.
       Promise.all(
-        whole.map((id) =>
-          searchIn([id], chunkCount.get(id)!).then((h) =>
-            h.sort((x, y) => x.chunk!.chunkIndex - y.chunk!.chunkIndex),
-          ),
+        focusFileIds.map((id) =>
+          whole.includes(id)
+            ? searchIn([id], chunkCount.get(id)!).then((h) =>
+                h.sort((x, y) => x.chunk!.chunkIndex - y.chunk!.chunkIndex),
+              )
+            : searchIn([id], FOCUS_TOP_K),
         ),
-      ).then((l) => l.flat()),
-      partial.length
-        ? searchIn(partial, FOCUS_TOP_K)
-        : Promise.resolve([] as SearchHit[]),
+      ),
     ]);
     const hits = fuseHitLists(lists);
-    const focusHits = [...wholeHits, ...partialHits];
+    const focusHits = interleave(perFile);
 
     // The reranker reads each candidate as this chat would (overrides applied),
     // with the same `File: <name>` line it was embedded with: a chunk that does

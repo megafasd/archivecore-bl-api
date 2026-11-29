@@ -264,12 +264,29 @@ describe('user corrections in the prompt', () => {
       expect(user).toBe(`What is up?\n\n${mentionNote(mentions)}`);
       expect(user).not.toContain(NO_CONTEXT_NOTE);
       expect(mentionNote(mentions)).toBe(
-        "(The user's files mention Glimmerfax (uat-glimmerfax-handbook.md); Varga, GFX-7781 (staff.txt) " +
-          'but say nothing that answers this question. Use general knowledge only for widely known facts; ' +
-          'Glimmerfax, Varga, GFX-7781 may be private to the user, so if the question is about ' +
-          'Glimmerfax, Varga, GFX-7781 itself, say the files do not cover it instead of describing it. ' +
-          'Answer without citation numbers.)',
+        '(Search found uat-glimmerfax-handbook.md, which mentions Glimmerfax, and staff.txt, which mentions Varga, GFX-7781, ' +
+          'but none of the passages it returned answers this question. ' +
+          'Do not claim what these files do or do not contain. ' +
+          'Use general knowledge only for widely known facts; Glimmerfax, Varga, GFX-7781 may be private to the user, ' +
+          'so if the question is about Glimmerfax, Varga, GFX-7781 itself, say the passages found do not answer it ' +
+          'and suggest asking about uat-glimmerfax-handbook.md, staff.txt directly. Answer without citation numbers.)',
       );
+    });
+
+    it('speak of the passages found, never of what a file contains', () => {
+      const one = mentionNote([
+        {
+          filename: 'Quiet Harbor - The Tidewells.mp3',
+          terms: ['Everybody', 'Talks'],
+        },
+      ]);
+      expect(one).toContain(
+        'Search found Quiet Harbor - The Tidewells.mp3, which mentions Everybody, Talks, but none of the passages it returned answers this question.',
+      );
+      expect(one).toContain(
+        'Do not claim what Quiet Harbor - The Tidewells.mp3 does or does not contain.',
+      );
+      expect(one).not.toMatch(/files do not cover/);
     });
 
     it('are ignored once an excerpt goes in, and on the inventory route', () => {
