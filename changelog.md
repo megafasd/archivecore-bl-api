@@ -3,6 +3,30 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.1] - 2026-11-29
+
+### Summary
+Fixes from UAT: the reranker no longer drops passages that do not name their subject; the API docs show `applyCorrections` as a boolean.
+
+### Added
+N/A
+
+### Changed
+- **`POST /conversations/:id/overrides`** documents its new `409` (from the service layer): the wording to replace is not in the chunk.
+
+### Fixed
+- **Reranker input:** candidates are scored with the same `File: <name>` line they were embedded with. A chunk that does not name its subject (a slide reading "Revenue target 7.2 million florins") scored 0.03 against "What is the Orchid Line revenue target?" and was dropped, although vector and keyword search both ranked it first; it now scores 0.99. Unrelated questions still score at most 0.002, so `RERANK_MIN_SCORE` (0.2) is unchanged.
+- **Swagger:** `applyCorrections` on `SendMessageDto` was typed `object`; it is a boolean.
+
+### Deprecated
+N/A
+
+### Removed
+N/A
+
+### Security
+N/A
+
 ## [1.3.0] - 2026-11-29
 
 ### Summary

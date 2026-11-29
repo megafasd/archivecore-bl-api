@@ -61,11 +61,12 @@ export class SendMessageDto {
   personality: Personality = 'neutral';
 
   @ApiPropertyOptional({
+    type: Boolean,
     default: false,
     description:
       'Apply a confident correction (or stated fact) from this message without asking, and send correction-applied. Normal mode sets it; Developer mode confirms on a card instead.',
   })
   @IsOptional()
   @IsBoolean({ message: 'applyCorrections must be a boolean' })
-  applyCorrections = false;
+  applyCorrections: boolean = false;
 }

@@ -9,7 +9,12 @@ import {
   ParseUUIDPipe,
   Post,
 } from '@nestjs/common';
-import { ApiNotFoundResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiConflictResponse,
+  ApiNotFoundResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import type { ChunkOverride } from 'src/app/common-proto/messages/domain_knowledge/chunk/chunk_entities';
 import { IChunkService } from 'src/app/modules/chunk/domain/interfaces/chunk-service.interface';
 import { IConversationService } from 'src/app/modules/conversation/domain/interfaces/conversation-service.interface';
@@ -45,6 +50,9 @@ export class OverrideController {
   })
   @ApiNotFoundResponse({
     description: 'No such conversation, or the chunk is not visible to it',
+  })
+  @ApiConflictResponse({
+    description: '`before` does not occur in the chunk (as stored)',
   })
   async create(
     @Param('id', ParseUUIDPipe) id: string,
