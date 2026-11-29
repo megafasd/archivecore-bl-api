@@ -8,17 +8,31 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  MaxLength,
 } from 'class-validator';
 import { PERSONALITY_IDS } from '../utils/personality.util';
 import type { Personality } from '../utils/personality.util';
 
+/**
+ * Longest message accepted (characters, ~2k tokens). A longer paste would use
+ * up the prompt budget, leaving no room for excerpts, and Ollama would then
+ * silently cut the start of the prompt.
+ */
+export const MAX_MESSAGE_CHARS = 8000;
+
 export class SendMessageDto {
-  @ApiProperty({ example: 'What does the speaker say about pricing?' })
+  @ApiProperty({
+    example: 'What does the speaker say about pricing?',
+    maxLength: MAX_MESSAGE_CHARS,
+  })
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
   )
   @IsString({ message: 'content is required' })
   @IsNotEmpty({ message: 'content is required' })
+  @MaxLength(MAX_MESSAGE_CHARS, {
+    message: `content must be at most ${MAX_MESSAGE_CHARS} characters`,
+  })
   content: string;
 
   @ApiPropertyOptional({

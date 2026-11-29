@@ -210,61 +210,106 @@ export class OllamaService implements OnApplicationBootstrap {
     );
   }
 
-  /** Streams an answer. The final event carries Ollama's real token counts. */
+  /**
+   * Streams an answer. The final event carries Ollama's real token counts.
+   * Gives up when Ollama sends nothing for ollamaStreamIdleMs (including
+   * before the first token), so a stuck model cannot hang the chat.
+   */
   async *chatStream(
     messages: ChatMessage[],
     signal?: AbortSignal,
   ): AsyncGenerator<ChatStreamEvent> {
-    const res = await fetch(`${this.config.ollamaUrl}/api/chat`, {
-      method: 'POST',
-      signal,
-      body: JSON.stringify({
-        model: this.config.chatModel,
-        messages,
-        stream: true,
-        think: false,
-        keep_alive: this.config.keepAlive,
-        options: {
-          num_ctx: this.config.numCtx,
-          num_predict: this.config.answerReserveTokens,
-        },
-      }),
-    });
-    if (!res.ok || !res.body) {
-      throw new Error(`Ollama chat failed: ${res.status} ${await res.text()}`);
-    }
+    const idleMs = this.config.ollamaStreamIdleMs;
+    const idle = new AbortController();
+    let timer = setTimeout(() => idle.abort(), idleMs);
+    const touch = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => idle.abort(), idleMs);
+    };
+    const combined = signal
+      ? AbortSignal.any([signal, idle.signal])
+      : idle.signal;
+    const stalled = (e: unknown) =>
+      idle.signal.aborted && !signal?.aborted
+        ? new Error(`Ollama sent nothing for ${idleMs / 1000} s; gave up`)
+        : e;
 
-    const decoder = new TextDecoder();
-    let buffer = '';
-    for await (const bytes of res.body as AsyncIterable<Uint8Array>) {
-      buffer += decoder.decode(bytes, { stream: true });
-      let newline: number;
-      while ((newline = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, newline).trim();
-        buffer = buffer.slice(newline + 1);
-        if (!line) continue;
-        const chunk = JSON.parse(line) as OllamaChatChunk;
-        if (chunk.error) throw new Error(`Ollama: ${chunk.error}`);
-        if (chunk.message?.content)
-          yield { type: 'token', text: chunk.message.content };
-        if (chunk.done) {
-          yield {
-            type: 'done',
-            promptTokens: chunk.prompt_eval_count ?? 0,
-            completionTokens: chunk.eval_count ?? 0,
-          };
+    try {
+      const res = await fetch(`${this.config.ollamaUrl}/api/chat`, {
+        method: 'POST',
+        signal: combined,
+        body: JSON.stringify({
+          model: this.config.chatModel,
+          messages,
+          stream: true,
+          think: false,
+          keep_alive: this.config.keepAlive,
+          options: {
+            num_ctx: this.config.numCtx,
+            num_predict: this.config.answerReserveTokens,
+          },
+        }),
+      });
+      if (!res.ok || !res.body) {
+        throw new Error(
+          `Ollama chat failed: ${res.status} ${await res.text()}`,
+        );
+      }
+
+      const decoder = new TextDecoder();
+      let buffer = '';
+      for await (const bytes of res.body as AsyncIterable<Uint8Array>) {
+        touch();
+        buffer += decoder.decode(bytes, { stream: true });
+        let newline: number;
+        while ((newline = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, newline);
+          buffer = buffer.slice(newline + 1);
+          yield* parseChatLine(line);
         }
       }
+      // A last line without a trailing newline.
+      yield* parseChatLine(buffer + decoder.decode());
+    } catch (e) {
+      throw stalled(e);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
   private async request<T>(path: string, body?: unknown): Promise<T> {
-    const res = await fetch(`${this.config.ollamaUrl}${path}`, {
-      method: body === undefined ? 'GET' : 'POST',
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    const timeoutMs = this.config.ollamaTimeoutMs;
+    let res: Response;
+    try {
+      res = await fetch(`${this.config.ollamaUrl}${path}`, {
+        method: body === undefined ? 'GET' : 'POST',
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (e) {
+      if ((e as Error).name === 'TimeoutError')
+        throw new Error(`Ollama ${path}: no reply in ${timeoutMs / 1000} s`);
+      throw e;
+    }
     if (!res.ok)
       throw new Error(`Ollama ${path}: ${res.status} ${await res.text()}`);
     return (await res.json()) as T;
+  }
+}
+
+/** One NDJSON line of /api/chat as stream events (none for a blank line). */
+export function* parseChatLine(raw: string): Generator<ChatStreamEvent> {
+  const line = raw.trim();
+  if (!line) return;
+  const chunk = JSON.parse(line) as OllamaChatChunk;
+  if (chunk.error) throw new Error(`Ollama: ${chunk.error}`);
+  if (chunk.message?.content)
+    yield { type: 'token', text: chunk.message.content };
+  if (chunk.done) {
+    yield {
+      type: 'done',
+      promptTokens: chunk.prompt_eval_count ?? 0,
+      completionTokens: chunk.eval_count ?? 0,
+    };
   }
 }

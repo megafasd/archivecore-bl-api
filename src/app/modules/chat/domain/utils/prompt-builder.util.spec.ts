@@ -1,5 +1,6 @@
 import { countTokens } from 'src/app/common/utils/token-count.util';
 import {
+  attachImages,
   buildPrompt,
   ContextHit,
   formatMs,
@@ -11,6 +12,7 @@ import {
   NO_CONTEXT_NOTE,
   NO_INVENTORY_LINE,
   PromptInput,
+  withPictures,
 } from './prompt-builder.util';
 
 const hit = (
@@ -100,23 +102,82 @@ ${NO_CONTEXT_NOTE}`);
     expect(p.historyTurns).toBe(6);
   });
 
-  it('counts images and attaches them to the final user message', () => {
-    const withImage = hit(1, 20, {
-      images: ['AAAA'],
-      startMs: 90_000,
-      endMs: 130_000,
-      modality: 'video',
-    });
-    const p = buildPrompt(base({ hits: [withImage], tokensPerImage: 300 }));
-    expect(p.messages.at(-1)!.images).toEqual(['AAAA']);
-    expect(p.messages.at(-1)!.content).toContain('(video @ 1:30–2:10)');
-    expect(p.estimatedTokens).toBeGreaterThan(300);
+  describe('pictures', () => {
+    const video = (i: number, extra: Partial<ContextHit> = {}) =>
+      hit(i, 20, {
+        hasFrame: true,
+        startMs: 90_000,
+        endMs: 130_000,
+        modality: 'video',
+        ...extra,
+      });
 
-    const tooBig = buildPrompt(
-      base({ hits: [withImage], tokensPerImage: 10_000 }),
-    );
-    expect(tooBig.used).toEqual([]);
-    expect(tooBig.messages.at(-1)!.images).toBeUndefined();
+    it('counts a picture and labels the excerpt it belongs to', () => {
+      const p = buildPrompt(base({ hits: [video(1)], tokensPerImage: 300 }));
+      expect(p.used[0].imageIndex).toBe(1);
+      expect(p.messages.at(-1)!.content).toContain(
+        '[1] file1.txt (video @ 1:30–2:10) [image 1 attached]',
+      );
+      expect(p.estimatedTokens).toBeGreaterThan(300);
+      // buildPrompt never attaches pictures itself; the caller loads them.
+      expect(p.messages.at(-1)!.images).toBeUndefined();
+    });
+
+    it('numbers pictures by attachment order, skipping excerpts without one', () => {
+      const p = buildPrompt(
+        base({
+          hits: [video(1), hit(2), video(3)],
+          tokensPerImage: 50,
+        }),
+      );
+      expect(p.used.map((h) => [h.n, h.imageIndex])).toEqual([
+        [1, 1],
+        [2, undefined],
+        [3, 2],
+      ]);
+      expect(withPictures(p.used).map((h) => h.chunkId)).toEqual(['c1', 'c3']);
+      const user = p.messages.at(-1)!.content;
+      expect(user).toContain(
+        '[3] file3.txt (video @ 1:30–2:10) [image 2 attached]',
+      );
+      expect(user).not.toContain('[2] file2.txt (text) [image');
+    });
+
+    it('gives pictures only to the best excerpts, up to maxImages', () => {
+      const p = buildPrompt(
+        base({
+          hits: [video(1), video(2), video(3)],
+          tokensPerImage: 10,
+          maxImages: 2,
+        }),
+      );
+      expect(p.used.map((h) => h.imageIndex)).toEqual([1, 2, undefined]);
+    });
+
+    it('sends an excerpt without its picture when only that fits', () => {
+      const p = buildPrompt(base({ hits: [video(1)], tokensPerImage: 10_000 }));
+      expect(p.used.map((h) => [h.chunkId, h.imageIndex])).toEqual([
+        ['c1', undefined],
+      ]);
+      expect(withPictures(p.used)).toEqual([]);
+    });
+
+    it('attachImages puts the loaded pictures on the final user message', () => {
+      const p = buildPrompt(base({ hits: [video(1)], tokensPerImage: 10 }));
+      const sent = attachImages(p, ['AAAA']);
+      expect(sent.messages.at(-1)!.images).toEqual(['AAAA']);
+      expect(attachImages(p, [])).toBe(p);
+    });
+  });
+
+  it('shows the PDF page of an excerpt', () => {
+    const p = buildPrompt(base({ hits: [hit(1, 20, { page: 3 })] }));
+    expect(p.messages.at(-1)!.content).toContain('[1] file1.txt (text, p. 3)');
+  });
+
+  it('fences the excerpts off from the question', () => {
+    const user = buildPrompt(base({ hits: [hit(1)] })).messages.at(-1)!.content;
+    expect(user).toMatch(/<excerpts>\n\[1\][\s\S]*<\/excerpts>\n\nQuestion: /);
   });
 });
 

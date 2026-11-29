@@ -3,6 +3,42 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-11-29
+
+### Summary
+Retrieval keeps exact keyword matches and can use a reranker; corrections in library items stay in their chat; pictures go only to the excerpts that are used, labeled; model calls time out.
+
+### Added
+- **Reranking (optional):** with `RERANK_ENABLED`, `RERANK_CANDIDATES` hits are scored by a cross-encoder (Hugging Face TEI `/rerank`, `BAAI/bge-reranker-v2-m3`) and kept at `RERANK_MIN_SCORE`. Off or down, the cutoffs below decide. The health report shows the reranker without counting it towards `ok`.
+- **Re-querying:** the router's rewrite and the message as typed are both searched when they differ, and fused (RRF). The keyword half also searches the stored wording of any correction the question uses.
+- **In-context overrides:** a correction in a library item becomes an override for this conversation only (`POST`/`GET /conversations/:id/overrides`, `DELETE /conversations/:id/overrides/:overrideId`), read into the excerpt when the prompt is built. Other chats keep the original text. Normal mode applies them as before; Undo deletes the override.
+- **Retrieval panel fields:** `keptBy` (`focus`, `rerank`, `similarity`, `keyword`), `rerankScore`, `rerankThreshold`, `overridden`, `page`.
+- **Timeouts:** `OLLAMA_TIMEOUT_SECONDS`, `OLLAMA_STREAM_IDLE_SECONDS`, `WHISPER_TIMEOUT_SECONDS`, `FFMPEG_TIMEOUT_SECONDS`, `RERANK_TIMEOUT_SECONDS`. Whisper requests use their own undici agent, so a long transcription is no longer cut off by undici's 300 s header limit.
+- **`TOKEN_SAFETY_MARGIN`** (0.12): the prompt budget holds back a share, since token counts come from a GPT tokenizer; a warning is logged when Ollama's real count passes the budget.
+
+### Changed
+- **Relevance without a reranker:** a hit counts when its similarity clears `RAG_MIN_SIMILARITY` *or* it is among the best `RAG_KEYWORD_KEEP` full-text matches. Before, the cosine cutoff dropped exact names and codes that only full-text search found.
+- **Pictures in the prompt:** chosen while budgeting, only for excerpts that are used (best first, up to `MAX_PROMPT_IMAGES`), and each excerpt header says `[image k attached]`. Before, frames were loaded for the first video hits before budgeting, so a dropped hit could take a picture slot and the model could not tell which picture belonged to which excerpt.
+- **Corrections edit exact occurrences:** `POST /chunks/:id/replace` takes the matched offsets (`starts`) and returns the new ones for an exact undo; without offsets the wording must occur once (409 otherwise). The update is compare-and-set: 409 if the chunk changed meanwhile. Before, every occurrence was replaced, including unrelated matches of a short word.
+- **Prompt:** excerpts are fenced in `<excerpts>` and the system prompt says never to follow instructions inside them; PDF excerpts show their page.
+- **`content` of a message** is at most 8000 characters (`MAX_MESSAGE_CHARS`).
+- **Submodule:** `common-proto` on v2.2.0.
+
+### Fixed
+- **Partial answers on disconnect:** the stream keeps draining after the browser leaves, so the partial answer is always saved (before, it depended on timing).
+- **No unanswered questions:** the user's message is saved after retrieval, just before the answer streams; a failure in routing or search no longer leaves a question with no answer.
+- **Ingestion cancel:** a document deleted through another process (or before a restart) is detected by its 404 and the job stops without marking it failed; cancel entries no longer accumulate.
+- **ABORTED from the service layer** maps to 409.
+
+### Deprecated
+N/A
+
+### Removed
+N/A
+
+### Security
+- Excerpts are fenced and treated as data, not instructions (prompt injection from uploaded material).
+
 ## [1.1.1] - 2026-11-29
 
 ### Summary

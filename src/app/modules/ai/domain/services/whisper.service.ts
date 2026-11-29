@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { openAsBlob } from 'node:fs';
 import { basename } from 'node:path';
+import { Agent, FormData, fetch } from 'undici';
 import { APP_CONFIG, type AppConfig } from 'src/app/common/configs/app.config';
 import { confidenceFromLogprob } from 'src/app/modules/ingestion/domain/utils/confidence.util';
 import {
@@ -57,8 +58,33 @@ export interface Transcript {
 export class WhisperService {
   private readonly logger = new Logger(WhisperService.name);
   private modelReady = false;
+  /**
+   * undici's own limits (300 s until headers) would cut off a long
+   * transcription before WHISPER_TIMEOUT_SECONDS; the request's signal is
+   * the one limit instead.
+   */
+  private readonly agent = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
 
   constructor(@Inject(APP_CONFIG) private readonly config: AppConfig) {}
+
+  /** fetch with WHISPER_TIMEOUT_SECONDS and a readable error when it runs out. */
+  private async call(
+    url: string,
+    init: { method?: string; body?: FormData } = {},
+  ) {
+    const timeoutMs = this.config.whisperTimeoutMs;
+    try {
+      return await fetch(url, {
+        ...init,
+        dispatcher: this.agent,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (e) {
+      if ((e as Error).name === 'TimeoutError')
+        throw new Error(`Whisper: no reply in ${timeoutMs / 1000} s`);
+      throw e;
+    }
+  }
 
   async transcribe(wavPath: string): Promise<Transcript> {
     await this.ensureModel();
@@ -75,12 +101,9 @@ export class WhisperService {
       form.append('hotwords', this.config.whisperPrompt);
     }
 
-    const res = await fetch(
+    const res = await this.call(
       `${this.config.whisperUrl}/v1/audio/transcriptions`,
-      {
-        method: 'POST',
-        body: form,
-      },
+      { method: 'POST', body: form },
     );
     if (!res.ok) throw new Error(`Whisper: ${res.status} ${await res.text()}`);
     const body = (await res.json()) as VerboseTranscription;
@@ -135,7 +158,7 @@ export class WhisperService {
       /%2F/g,
       '/',
     );
-    const list = await fetch(`${this.config.whisperUrl}/v1/models`);
+    const list = await this.call(`${this.config.whisperUrl}/v1/models`);
     const installed = list.ok
       ? ((await list.json()) as { data: { id: string }[] }).data.some(
           (m) => m.id === this.config.whisperModel,
@@ -145,7 +168,7 @@ export class WhisperService {
       this.logger.log(
         `Downloading Whisper model ${this.config.whisperModel} (first run only)`,
       );
-      const res = await fetch(`${this.config.whisperUrl}/v1/models/${id}`, {
+      const res = await this.call(`${this.config.whisperUrl}/v1/models/${id}`, {
         method: 'POST',
       });
       if (!res.ok)

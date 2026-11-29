@@ -67,7 +67,9 @@ All routes are under `/{API_PREFIX}/v1` (default `/rag/v1`). Swagger UI is at `/
 | GET | `/documents/:id/events` | SSE: pipeline stage changes until `ready` or `failed` |
 | DELETE | `/documents/:id` | Delete a document; its files go through `document.deleted` |
 | PATCH | `/chunks/:id` | `{ "content": "…" }`: correct a chunk's text; it is re-embedded and marked edited |
-| POST | `/chunks/:id/replace` | `{ "before": "…", "after": "…" }`: apply a correction confirmed in chat; 409 if `before` is gone |
+| POST | `/chunks/:id/replace` | `{ "before": "…", "after": "…", "starts": [n] }`: apply a correction to this chat's attachment at exactly those offsets (without `starts`, `before` must occur once); returns the new `starts` for undo; 409 if the text is gone, ambiguous, or changed meanwhile |
+| GET/POST | `/conversations/:id/overrides` | `{ "chunkId": "…", "before": "…", "after": "…" }`: a correction to a library chunk, read into it in this conversation only |
+| DELETE | `/conversations/:id/overrides/:overrideId` | Remove an override (Undo) |
 | GET | `/media/:id` | Original file, Range-enabled for audio/video seeking |
 | GET | `/frames/:chunkId` | Keyframe image of a video chunk |
 | POST/GET | `/conversations` | Create / list conversations |
@@ -114,12 +116,12 @@ Closing the HTTP request aborts generation.
 
 **Chat** ([chat.service.ts](src/app/modules/chat/domain/services/chat.service.ts)) runs these steps:
 1. Condense follow-ups into a standalone query.
-2. Embed it.
-3. Run hybrid search in the service layer.
-4. Drop hits under `RAG_MIN_SIMILARITY`.
-5. [Build the prompt within a token budget](src/app/modules/chat/domain/utils/prompt-builder.util.ts).
-6. Stream from Ollama.
-7. Persist the answer with its citations.
+2. Embed it, and the message as typed when it differs (re-querying).
+3. Run hybrid search in the service layer for each, and fuse the results. The keyword half also searches the stored wording of any correction the question uses.
+4. [Decide what is relevant](src/app/modules/chat/domain/utils/relevance.util.ts): with the reranker, by its score (`RERANK_MIN_SCORE`); without it, by `RAG_MIN_SIMILARITY` or a top-`RAG_KEYWORD_KEEP` full-text rank.
+5. Read this chat's [overrides](src/app/modules/chat/domain/utils/override.util.ts) into the excerpts.
+6. [Build the prompt within a token budget](src/app/modules/chat/domain/utils/prompt-builder.util.ts), choosing pictures only for excerpts that are used, then attach them.
+7. Save the question, stream from Ollama, and save the answer with its citations (a partial answer is saved too when the browser leaves).
 
 ## Run locally
 

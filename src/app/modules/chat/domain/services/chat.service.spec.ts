@@ -3,10 +3,12 @@ import { Document } from 'src/app/common-proto/messages/domain_knowledge/documen
 import { loadConfig } from 'src/app/common/configs/app.config';
 import { StorageService } from 'src/app/common/services/storage.service';
 import { OllamaService } from 'src/app/modules/ai/domain/services/ollama.service';
+import { RerankerService } from 'src/app/modules/ai/domain/services/reranker.service';
 import { IChunkService } from 'src/app/modules/chunk/domain/interfaces/chunk-service.interface';
 import { IConversationService } from 'src/app/modules/conversation/domain/interfaces/conversation-service.interface';
 import { IMessageService } from 'src/app/modules/conversation/domain/interfaces/message-service.interface';
 import { IDocumentService } from 'src/app/modules/document/domain/interfaces/document-service.interface';
+import type { AnswerEvent } from '../types/answer-event.types';
 import { ChatService } from './chat.service';
 
 const CONV = 'c1';
@@ -34,6 +36,7 @@ describe('ChatService.assertAttachmentsReady', () => {
       {} as IMessageService,
       {} as OllamaService,
       {} as StorageService,
+      {} as RerankerService,
     );
   });
 
@@ -58,5 +61,213 @@ describe('ChatService.assertAttachmentsReady', () => {
     await expect(
       service.assertAttachmentsReady(CONV, ['x', 'missing']),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('ChatService.answer', () => {
+  const LIB = 'lib-doc';
+  const chunkHit = (
+    id: string,
+    content: string,
+    similarity: number,
+    textRank = 0,
+  ) => ({
+    chunk: {
+      id,
+      documentId: LIB,
+      chunkIndex: 0,
+      content,
+      tokenCount: 10,
+      startMs: -1,
+      endMs: -1,
+      framePath: '',
+      embeddingDim: 2,
+      embeddingPreview: [],
+      edited: false,
+      page: 0,
+    },
+    filename: 'song.txt',
+    modality: 'text',
+    similarity,
+    vectorRank: 1,
+    textRank,
+    rrfScore: 0.01,
+    note: '',
+  });
+
+  const setup = (
+    over: { rerank?: number[] | null; search?: jest.Mock } = {},
+  ) => {
+    const created: { role: string; content: string }[] = [];
+    let streamed: { content: string }[] = [];
+    const messageService = {
+      listMessages: jest.fn().mockResolvedValue([]),
+      createMessage: jest.fn((m: { role: string; content: string }) => {
+        created.push(m);
+        return Promise.resolve({
+          ...m,
+          id: `m${created.length}`,
+          citationsJson: '[]',
+          attachmentsJson: '[]',
+        });
+      }),
+    };
+    const chunkService = {
+      listOverrides: jest.fn().mockResolvedValue([
+        {
+          id: 'o1',
+          chunkId: 'k1',
+          conversationId: CONV,
+          before: 'top of my lip',
+          after: 'top of my mind',
+          createdAt: '',
+        },
+      ]),
+      searchChunks:
+        over.search ??
+        jest
+          .fn()
+          .mockResolvedValue([
+            chunkHit('k1', 'It was on the top of my lip.', 0.6),
+            chunkHit('k2', 'Codename HERON-42.', 0.3, 1),
+            chunkHit('k3', 'unrelated', 0.2),
+          ]),
+    };
+    const ollama = {
+      complete: jest.fn().mockResolvedValue(
+        JSON.stringify({
+          route: 'content',
+          corrects_file: false,
+          wrong: '',
+          right: '',
+          fact: '',
+          query: 'q',
+          file: 'none',
+        }),
+      ),
+      embedQuery: jest.fn().mockResolvedValue([0.1, 0.2]),
+      chatStream: jest.fn(async function* (messages: { content: string }[]) {
+        streamed = messages;
+        yield { type: 'token', text: 'Hello [1]' };
+        yield { type: 'done', promptTokens: 100, completionTokens: 2 };
+      }),
+    };
+    const reranker = {
+      enabled: over.rerank !== undefined,
+      rerank: jest.fn().mockResolvedValue(over.rerank ?? null),
+    };
+    const config = { ...loadConfig({}), suggestionsEnabled: false };
+    const service = new ChatService(
+      config,
+      {
+        listDocuments: jest.fn().mockResolvedValue([]),
+        getDocument: jest.fn(),
+      } as unknown as IDocumentService,
+      chunkService as unknown as IChunkService,
+      { renameConversation: jest.fn() } as unknown as IConversationService,
+      messageService as unknown as IMessageService,
+      ollama as unknown as OllamaService,
+      {} as StorageService,
+      reranker as unknown as RerankerService,
+    );
+    const run = async (signal = new AbortController().signal) => {
+      const events: AnswerEvent[] = [];
+      for await (const e of service.answer(
+        CONV,
+        'what is on top of my mind?',
+        signal,
+      ))
+        events.push(e);
+      return events;
+    };
+    return {
+      service,
+      run,
+      created,
+      ollama,
+      chunkService,
+      reranker,
+      prompt: () => streamed.at(-1)!.content,
+    };
+  };
+
+  it('saves nothing when retrieval fails, so the chat keeps no unanswered question', async () => {
+    const t = setup({
+      search: jest.fn().mockRejectedValue(new Error('search down')),
+    });
+    await expect(t.run()).rejects.toThrow('search down');
+    expect(t.created).toEqual([]);
+  });
+
+  it('saves the question after retrieval, then the answer', async () => {
+    const t = setup();
+    await t.run();
+    expect(t.created.map((m) => m.role)).toEqual(['user', 'assistant']);
+  });
+
+  it('reads this chat’s overrides into the excerpts and searches the stored wording too', async () => {
+    const t = setup();
+    const events = await t.run();
+    expect(t.prompt()).toContain('It was on the top of my mind.');
+    expect(t.prompt()).toContain('(wording corrected by the user)');
+    // Re-querying: the keyword half also looks for the misheard words.
+    const queryTexts = t.chunkService.searchChunks.mock.calls.map(
+      ([request]) => (request as { queryText: string }).queryText,
+    );
+    expect(queryTexts.some((q) => q.includes('top of my lip'))).toBe(true);
+    const retrieval = events.find((e) => e.event === 'retrieval')!.data;
+    expect(retrieval.hits.find((h) => h.chunkId === 'k1')).toMatchObject({
+      overridden: true,
+      keptBy: 'similarity',
+    });
+  });
+
+  it('without a reranker, keeps a top keyword match under the cosine cutoff', async () => {
+    const t = setup();
+    const events = await t.run();
+    const retrieval = events.find((e) => e.event === 'retrieval')!.data;
+    expect(retrieval.rerankThreshold).toBeNull();
+    expect(retrieval.hits.find((h) => h.chunkId === 'k2')).toMatchObject({
+      keptBy: 'keyword',
+      reason: 'used',
+    });
+    expect(retrieval.hits.find((h) => h.chunkId === 'k3')).toMatchObject({
+      keptBy: null,
+      reason: 'below-threshold',
+    });
+  });
+
+  it('with reranker scores, keeps and orders by them instead', async () => {
+    const t = setup({ rerank: [0.05, 0.9, 0.4] });
+    const events = await t.run();
+    expect(t.reranker.rerank).toHaveBeenCalledWith(expect.any(String), [
+      'It was on the top of my mind.',
+      'Codename HERON-42.',
+      'unrelated',
+    ]);
+    const retrieval = events.find((e) => e.event === 'retrieval')!.data;
+    expect(
+      retrieval.hits.filter((h) => h.n !== null).map((h) => h.chunkId),
+    ).toEqual(['k2', 'k3']);
+    expect(retrieval.hits.find((h) => h.chunkId === 'k1')).toMatchObject({
+      rerankScore: 0.05,
+      reason: 'below-threshold',
+    });
+  });
+
+  it('saves the partial answer when the client disconnects mid-stream', async () => {
+    const t = setup();
+    const abort = new AbortController();
+    t.ollama.chatStream.mockImplementation(async function* () {
+      yield { type: 'token', text: 'Half an ans' };
+      abort.abort();
+      throw new Error('aborted');
+    });
+    const events = await t.run(abort.signal);
+    expect(t.created.map((m) => [m.role, m.content])).toEqual([
+      ['user', 'what is on top of my mind?'],
+      ['assistant', 'Half an ans'],
+    ]);
+    expect(events.at(-1)!.event).toBe('done');
   });
 });

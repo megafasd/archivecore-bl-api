@@ -19,6 +19,7 @@ const chunk = (content: string): Chunk => ({
   embeddingDim: 2,
   embeddingPreview: [],
   edited: false,
+  page: 0,
 });
 
 describe('ChunkService', () => {
@@ -70,10 +71,34 @@ describe('ChunkService', () => {
     expect(client.updateChunk).not.toHaveBeenCalled();
   });
 
-  it('replaces every occurrence of a confirmed correction', async () => {
+  it('replaces only the matched occurrences, guarded by the text it read', async () => {
+    client.getChunk.mockReturnValue(
+      of({ chunk: chunk('a cat and a cat, catalog') }),
+    );
+    const { chunk: saved, starts } = await service.replaceInChunk(
+      ID,
+      'cat',
+      'dog',
+      [2, 12],
+    );
+    expect(saved.content).toBe('a dog and a dog, catalog');
+    expect(starts).toEqual([2, 12]);
+    // Compare-and-set: the service layer refuses it if the chunk changed meanwhile.
+    expect(client.updateChunk).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedContent: 'a cat and a cat, catalog' }),
+    );
+  });
+
+  it('without offsets, replaces a unique occurrence and refuses an ambiguous one', async () => {
+    client.getChunk.mockReturnValue(of({ chunk: chunk('one cat here') }));
+    await expect(
+      service.replaceInChunk(ID, 'cat', 'dog'),
+    ).resolves.toMatchObject({ chunk: { content: 'one dog here' } });
+
     client.getChunk.mockReturnValue(of({ chunk: chunk('a cat and a cat') }));
-    const saved = await service.replaceInChunk(ID, 'cat', 'dog');
-    expect(saved.content).toBe('a dog and a dog');
+    await expect(
+      service.replaceInChunk(ID, 'cat', 'dog'),
+    ).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('answers 409 when the text is no longer in the chunk', async () => {
@@ -81,6 +106,19 @@ describe('ChunkService', () => {
     await expect(
       service.replaceInChunk(ID, 'cat', 'dog'),
     ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('returns no offsets for undo when saving moved the replaced text', async () => {
+    client.getChunk.mockReturnValue(
+      of({ chunk: chunk(`la la\n${LOW_CONFIDENCE_LINE}\nOn screen: a cat`) }),
+    );
+    const { chunk: saved, starts } = await service.replaceInChunk(
+      ID,
+      'cat',
+      'dog',
+    );
+    expect(saved.content).toBe('la la\nOn screen: a dog');
+    expect(starts).toEqual([]);
   });
 
   it('pages through every chunk of a document', async () => {

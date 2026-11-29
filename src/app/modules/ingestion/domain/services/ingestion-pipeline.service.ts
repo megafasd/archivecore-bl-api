@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
@@ -48,6 +48,8 @@ export interface PreparedChunk {
   startMs: number;
   endMs: number;
   framePath: string;
+  /** 1-based PDF page; 0 when not paged. */
+  page: number;
 }
 
 /** Everything measured from a recording's audio track. */
@@ -84,7 +86,12 @@ const wordCount = (text: string) => text.split(/\s+/).filter(Boolean).length;
 @Injectable()
 export class IngestionPipelineService extends IIngestionPipelineService {
   private readonly logger = new Logger(IngestionPipelineService.name);
-  /** Documents deleted while queued or running (from document.deleted events). */
+  /**
+   * Documents deleted while queued or running, from document.deleted events
+   * in this process. A fast path only: an event can reach another process,
+   * or arrive before a restart, so the pipeline also treats a document that
+   * no longer exists (404 from the service layer) as cancelled.
+   */
   private readonly cancelled = new Set<string>();
 
   constructor(
@@ -106,7 +113,7 @@ export class IngestionPipelineService extends IIngestionPipelineService {
 
   /** Never throws: failures are recorded on the document as status "failed". */
   async run(documentId: string) {
-    if (this.cancelled.has(documentId)) return;
+    if (this.cancelled.delete(documentId)) return;
     let doc: Document;
     try {
       doc = await this.documentService.getDocument(documentId);
@@ -132,6 +139,7 @@ export class IngestionPipelineService extends IIngestionPipelineService {
       this.logger.error(`${doc.filename}: ${error}`);
       await this.setStatus(doc, 'failed', { error }).catch(() => undefined);
     } finally {
+      this.cancelled.delete(documentId);
       await rm(this.storage.workDir(doc.id), { recursive: true, force: true });
     }
   }
@@ -159,7 +167,7 @@ export class IngestionPipelineService extends IIngestionPipelineService {
     return chunkText(text, {
       maxTokens: this.config.chunkTokens,
       overlapTokens: this.config.chunkOverlap,
-    }).map((c) => ({ ...c, startMs: -1, endMs: -1, framePath: '' }));
+    }).map((c) => ({ ...c, startMs: -1, endMs: -1, framePath: '', page: 0 }));
   }
 
   /** Audio: normalise with ffmpeg, transcribe with timestamps, pack segments into windows. */
@@ -277,6 +285,7 @@ export class IngestionPipelineService extends IIngestionPipelineService {
         startMs: d.startMs,
         endMs: d.endMs,
         framePath: d.framePath,
+        page: 0,
       };
     });
   }
@@ -445,6 +454,11 @@ export class IngestionPipelineService extends IIngestionPipelineService {
     }
 
     this.throwIfCancelled(doc.id);
+    // A delete handled by another process never reached `cancelled`: check
+    // the document still exists before writing its chunks.
+    await this.documentService
+      .getDocument(doc.id)
+      .catch((e: unknown) => this.cancelIfGone(doc.id, e));
     await this.chunkService.createChunks(
       doc.id,
       chunks.map((c, i) => ({
@@ -454,6 +468,7 @@ export class IngestionPipelineService extends IIngestionPipelineService {
         startMs: c.startMs,
         endMs: c.endMs,
         framePath: c.framePath,
+        page: c.page,
         embedding: vectors[i],
       })),
     );
@@ -470,17 +485,29 @@ export class IngestionPipelineService extends IIngestionPipelineService {
     } = {},
   ) {
     this.throwIfCancelled(doc.id);
-    await this.documentService.updateDocumentStatus({
-      id: doc.id,
-      status,
-      error: extra.error ?? '',
-      durationMs: extra.durationMs ?? 0,
-    });
+    await this.documentService
+      .updateDocumentStatus({
+        id: doc.id,
+        status,
+        error: extra.error ?? '',
+        durationMs: extra.durationMs ?? 0,
+      })
+      .catch((e: unknown) => this.cancelIfGone(doc.id, e));
     this.progress({ documentId: doc.id, status, ...extra });
   }
 
   private throwIfCancelled(documentId: string) {
     if (this.cancelled.has(documentId)) throw new Error('cancelled');
+  }
+
+  /** A 404 means the document was deleted: stop like a cancel. Rethrows anything else. */
+  private cancelIfGone(documentId: string, e: unknown): never {
+    // grpcCall surfaces a service-layer NOT_FOUND as an HttpException(404).
+    if (e instanceof HttpException && e.getStatus() === 404) {
+      this.cancelled.add(documentId);
+      throw new Error('cancelled');
+    }
+    throw e;
   }
 
   /** Fire-and-forget: progress is advisory, the stored status is the source of truth. */

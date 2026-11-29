@@ -52,8 +52,35 @@ export interface AppConfig {
   topK: number;
   minSimilarity: number;
   answerReserveTokens: number;
+  /**
+   * Share of the prompt budget held back because token counts are estimated
+   * with a GPT tokenizer, not the chat model's own: an under-count would make
+   * Ollama silently cut the start of the prompt.
+   */
+  tokenSafetyMargin: number;
   /** Follow-up suggestions after an answer (one extra model call per content answer). */
   suggestionsEnabled: boolean;
+  /**
+   * Without reranker scores, a hit below minSimilarity is still kept when it
+   * is among the best this many full-text matches (exact names and codes).
+   */
+  keywordKeep: number;
+
+  /** Cross-encoder reranking (Hugging Face TEI /rerank); off falls back to the cutoffs. */
+  rerankEnabled: boolean;
+  rerankUrl: string;
+  /** Reranker score (0..1) a hit needs, unless it is from a file the user pointed at. */
+  rerankMinScore: number;
+  /** Candidates fetched for the reranker to choose topK from. */
+  rerankCandidates: number;
+
+  /** Per-request timeouts, so one stuck call cannot block the ingest queue or a chat. */
+  ollamaTimeoutMs: number;
+  /** Longest silence between streamed answer tokens. */
+  ollamaStreamIdleMs: number;
+  whisperTimeoutMs: number;
+  ffmpegTimeoutMs: number;
+  rerankTimeoutMs: number;
 }
 
 const num = (v: string | undefined, fallback: number) =>
@@ -105,7 +132,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     topK: num(env.RAG_TOP_K, 6),
     minSimilarity: num(env.RAG_MIN_SIMILARITY, 0.45),
     answerReserveTokens: num(env.ANSWER_RESERVE_TOKENS, 1024),
+    tokenSafetyMargin: num(env.TOKEN_SAFETY_MARGIN, 0.12),
     suggestionsEnabled: flag(env.SUGGESTIONS_ENABLED, true),
+    keywordKeep: num(env.RAG_KEYWORD_KEEP, 3),
+
+    rerankEnabled: flag(env.RERANK_ENABLED, false),
+    rerankUrl: (env.RERANK_URL ?? 'http://localhost:8001').replace(/\/$/, ''),
+    rerankMinScore: num(env.RERANK_MIN_SCORE, 0.2),
+    rerankCandidates: num(env.RERANK_CANDIDATES, 20),
+
+    ollamaTimeoutMs: num(env.OLLAMA_TIMEOUT_SECONDS, 120) * 1000,
+    ollamaStreamIdleMs: num(env.OLLAMA_STREAM_IDLE_SECONDS, 60) * 1000,
+    whisperTimeoutMs: num(env.WHISPER_TIMEOUT_SECONDS, 1800) * 1000,
+    ffmpegTimeoutMs: num(env.FFMPEG_TIMEOUT_SECONDS, 900) * 1000,
+    rerankTimeoutMs: num(env.RERANK_TIMEOUT_SECONDS, 10) * 1000,
   };
 }
 

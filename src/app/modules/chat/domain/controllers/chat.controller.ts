@@ -75,6 +75,9 @@ export class ChatController {
     });
 
     try {
+      // After a disconnect, keep draining the answer instead of breaking out:
+      // the abort stops generation, and the service still saves the partial
+      // answer (breaking out would end the generator before that step).
       for await (const e of this.chatService.answer(
         id,
         body.content,
@@ -83,8 +86,7 @@ export class ChatController {
         body.personality ?? 'neutral',
         body.applyCorrections ?? false,
       )) {
-        if (abort.signal.aborted) break;
-        write(e.event, e.data);
+        if (!abort.signal.aborted) write(e.event, e.data);
       }
     } catch (err) {
       const message =

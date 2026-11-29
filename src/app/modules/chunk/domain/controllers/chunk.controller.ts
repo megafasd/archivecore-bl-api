@@ -39,16 +39,23 @@ export class ChunkController {
   @ApiOperation({
     summary: 'Apply a correction confirmed in chat',
     description:
-      'Replaces every occurrence of `before` in the current text with `after`.',
+      'Replaces `before` with `after` at the given offsets (`starts`), or at its only occurrence. Returns the chunk and where each replacement now starts, for an exact undo.',
   })
   @ApiNotFoundResponse()
-  @ApiConflictResponse({ description: '`before` is no longer in the chunk' })
+  @ApiConflictResponse({
+    description:
+      '`before` is no longer there, appears more than once without `starts`, or the chunk changed meanwhile',
+  })
   async replace(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: ReplaceChunkTextDto,
-  ): Promise<ChunkView> {
-    return toChunkView(
-      await this.chunkService.replaceInChunk(id, body.before, body.after),
+  ): Promise<ChunkView & { starts: number[] }> {
+    const { chunk, starts } = await this.chunkService.replaceInChunk(
+      id,
+      body.before,
+      body.after,
+      body.starts ?? [],
     );
+    return { ...toChunkView(chunk), starts };
   }
 }

@@ -6,6 +6,8 @@ const HTTP_BY_GRPC: Partial<Record<number, HttpStatus>> = {
   [status.NOT_FOUND]: HttpStatus.NOT_FOUND,
   [status.ALREADY_EXISTS]: HttpStatus.CONFLICT,
   [status.FAILED_PRECONDITION]: HttpStatus.CONFLICT,
+  // A compare-and-set lost (e.g. the chunk changed since it was read).
+  [status.ABORTED]: HttpStatus.CONFLICT,
   [status.UNAVAILABLE]: HttpStatus.SERVICE_UNAVAILABLE,
   [status.DEADLINE_EXCEEDED]: HttpStatus.GATEWAY_TIMEOUT,
 };

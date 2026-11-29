@@ -14,6 +14,11 @@ export interface HealthReport {
   ollama: HealthCheck;
   ingestion: HealthCheck;
   whisper: HealthCheck;
+  /**
+   * Optional: when off or down, answers fall back to the similarity and
+   * keyword cutoffs, so it does not count towards `ok`.
+   */
+  reranker: HealthCheck & { enabled: boolean };
   models: {
     chat: string;
     embed: string;
@@ -26,6 +31,8 @@ export interface HealthReport {
     chunkOverlap: number;
     topK: number;
     minSimilarity: number;
+    keywordKeep: number;
+    rerankMinScore: number | null;
   };
 }
 

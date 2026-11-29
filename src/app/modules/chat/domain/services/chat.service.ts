@@ -2,6 +2,7 @@ import { ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
 import { readFile } from 'node:fs/promises';
 import {
   Chunk,
+  ChunkOverride,
   SearchHit,
 } from 'src/app/common-proto/messages/domain_knowledge/chunk/chunk_entities';
 import type { Document } from 'src/app/common-proto/messages/domain_knowledge/document/document_entities';
@@ -10,6 +11,7 @@ import { APP_CONFIG, type AppConfig } from 'src/app/common/configs/app.config';
 import { StorageService } from 'src/app/common/services/storage.service';
 import { countTokens } from 'src/app/common/utils/token-count.util';
 import { OllamaService } from 'src/app/modules/ai/domain/services/ollama.service';
+import { RerankerService } from 'src/app/modules/ai/domain/services/reranker.service';
 import { IChunkService } from 'src/app/modules/chunk/domain/interfaces/chunk-service.interface';
 import { IConversationService } from 'src/app/modules/conversation/domain/interfaces/conversation-service.interface';
 import { IMessageService } from 'src/app/modules/conversation/domain/interfaces/message-service.interface';
@@ -26,7 +28,6 @@ import {
   Condensed,
   FOCUS_TOP_K,
   FOCUS_WHOLE_MAX_CHUNKS,
-  mergeWithFocus,
   parseCondensed,
   recentSentFiles,
   Route,
@@ -34,12 +35,18 @@ import {
   SentFile,
 } from '../utils/focus.util';
 import {
+  attachImages,
+  BuiltPrompt,
   buildPrompt,
   ContextHit,
   HistoryTurn,
   InventoryItem,
   NumberedHit,
+  PromptInput,
+  withPictures,
 } from '../utils/prompt-builder.util';
+import { applyOverrides, expandWithOverrides } from '../utils/override.util';
+import { fuseHitLists, selectRelevant } from '../utils/relevance.util';
 import { resolveRoute } from '../utils/route.util';
 import { namedItems } from '../utils/named-items.util';
 import { applyCorrection, isConfident } from '../utils/apply-correction.util';
@@ -59,6 +66,7 @@ import { Personality, systemPrompt } from '../utils/personality.util';
 import {
   Citation,
   CorrectionView,
+  KeptBy,
   MessageAttachment,
   RetrievalView,
   toMessageView,
@@ -91,13 +99,25 @@ export class ChatService extends IChatService {
     private readonly messageService: IMessageService,
     private readonly ollama: OllamaService,
     private readonly storage: StorageService,
+    private readonly reranker: RerankerService,
   ) {
     super();
   }
 
+  /** Tokens the prompt may use: the context window, minus the answer, minus a safety margin. */
+  private get promptBudget(): number {
+    const { numCtx, answerReserveTokens, tokenSafetyMargin } = this.config;
+    return Math.floor((numCtx - answerReserveTokens) * (1 - tokenSafetyMargin));
+  }
+
   /**
    * The RAG loop for one user message:
-   * condense -> embed -> hybrid search -> threshold -> budgeted prompt -> stream -> persist.
+   * condense -> embed -> hybrid search (+ re-query) -> rerank or cutoffs ->
+   * overrides -> budgeted prompt with pictures -> stream -> persist.
+   *
+   * The user's message is saved only once retrieval is done, just before the
+   * answer streams: if routing or search fails, nothing is saved and the
+   * client shows the error, so the chat never keeps a question with no answer.
    */
   async *answer(
     conversationId: string,
@@ -112,20 +132,13 @@ export class ChatService extends IChatService {
       conversationId,
       attachmentIds,
     );
-    await this.messageService.createMessage({
-      conversationId,
-      role: 'user',
-      content: text,
-      citationsJson: '',
-      attachmentsJson: JSON.stringify(attachments),
-      promptTokens: 0,
-      completionTokens: 0,
-      personality: '',
-    });
-    if (past.length === 0) {
-      const title = text.replace(/\s+/g, ' ').trim().slice(0, 60);
-      await this.conversationService.renameConversation(conversationId, title);
-    }
+    // Corrections this chat reads into library chunks (in-context overrides).
+    const overrides = await this.chunkService
+      .listOverrides(conversationId)
+      .catch((e: Error) => {
+        this.logger.warn(`overrides unavailable: ${e.message}`);
+        return [] as ChunkOverride[];
+      });
 
     // Earlier answers lose their [n] markers: those numbers pointed at excerpts that
     // are not in this prompt, and small models otherwise keep copying the pattern.
@@ -179,14 +192,17 @@ export class ChatService extends IChatService {
     const route = routed;
     let hits: SearchHit[] = [];
     let focusHits: SearchHit[] = [];
+    let rerank: Map<string, number> | null = null;
     let inventory: InventoryItem[] | undefined;
     if (route === 'content') {
-      [hits, focusHits] = await this.search(
+      ({ hits, focusHits, rerank } = await this.search(
         query,
+        text,
         conversationId,
         focusFileIds,
         searchable,
-      );
+        overrides,
+      ));
     } else if (route === 'inventory') {
       inventory = searchable.map((d) => ({
         filename: d.filename,
@@ -203,8 +219,15 @@ export class ChatService extends IChatService {
 
     // 4. Only use uploads when they are relevant: chunks of a file the user points at
     //    always qualify (similarity cannot tell "summarize this file" from an
-    //    unrelated question); everything else must clear the similarity cutoff.
-    const merged = mergeWithFocus(hits, focusHits, this.config.minSimilarity);
+    //    unrelated question); everything else must pass the reranker, or without
+    //    it the similarity cutoff or a top full-text rank (see relevance.util).
+    const merged = selectRelevant(hits, focusHits, {
+      minSimilarity: this.config.minSimilarity,
+      keywordKeep: this.config.keywordKeep,
+      rerank,
+      rerankMinScore: this.config.rerankMinScore,
+      topK: this.config.topK,
+    });
 
     // A correction or stated fact: propose edits for the user to confirm, and
     // tell the model plainly in this turn (earlier answers may say otherwise).
@@ -220,6 +243,7 @@ export class ChatService extends IChatService {
       ]),
     ].slice(0, MAX_CORRECTION_FILES);
     const proposal = await this.proposeCorrection(
+      conversationId,
       condensed,
       cited,
       focusFileIds,
@@ -233,35 +257,63 @@ export class ChatService extends IChatService {
       );
     if (proposal) yield { event: 'correction', data: proposal };
 
-    const prompt = buildPrompt({
+    // This chat's corrections of library chunks, read into the excerpt text.
+    const overridesOf = groupByChunk(overrides);
+    const overridden = new Set<string>();
+    const contextHits = merged.relevant.map((h) => {
+      const hit = {
+        ...toContextHit(h),
+        focus: merged.focusIds.has(h.chunk!.id),
+      };
+      const o = applyOverrides(hit.content, overridesOf.get(hit.chunkId) ?? []);
+      if (!o.applied) return hit;
+      overridden.add(hit.chunkId);
+      return { ...hit, content: o.content, edited: true };
+    });
+
+    const prompt = await this.withPictures({
       instructions: correctionInstructions(condensed),
       system: systemPrompt(personality),
       history,
-      hits: await this.withKeyframes(
-        merged.relevant.map((h) => ({
-          ...toContextHit(h),
-          focus: merged.focusIds.has(h.chunk!.id),
-        })),
-      ),
+      hits: contextHits,
       question: text,
       inventory,
-      budgetTokens: this.config.numCtx - this.config.answerReserveTokens,
+      budgetTokens: this.promptBudget,
       tokensPerImage: this.config.imageTokens,
+      maxImages: this.config.maxPromptImages,
       count: countTokens,
     });
 
     yield {
       event: 'retrieval',
-      data: this.retrievalView(
+      data: this.retrievalView({
         route,
         inventory,
         query,
-        merged.all,
-        merged.focusIds,
-        prompt.used,
+        hits: merged.all,
+        focusIds: merged.focusIds,
+        keptBy: merged.keptBy,
+        rerank,
+        overridden,
         prompt,
-      ),
+      }),
     };
+
+    // The question is saved now that retrieval worked (see the method comment).
+    await this.messageService.createMessage({
+      conversationId,
+      role: 'user',
+      content: text,
+      citationsJson: '',
+      attachmentsJson: JSON.stringify(attachments),
+      promptTokens: 0,
+      completionTokens: 0,
+      personality: '',
+    });
+    if (past.length === 0) {
+      const title = text.replace(/\s+/g, ' ').trim().slice(0, 60);
+      await this.conversationService.renameConversation(conversationId, title);
+    }
 
     // 5. Stream the answer, then persist it with Ollama's real token counts.
     let answer = '';
@@ -308,6 +360,14 @@ export class ChatService extends IChatService {
         usage: { ...usage, estimatedPromptTokens: prompt.estimatedTokens },
       },
     };
+    // The budget is an estimate (GPT tokenizer, not the model's): say when the
+    // real count went past it, which eats the safety margin.
+    const room = this.config.numCtx - this.config.answerReserveTokens;
+    if (usage.promptTokens > this.promptBudget)
+      this.logger.warn(
+        `prompt used ${usage.promptTokens} tokens (estimated ${prompt.estimatedTokens}, ` +
+          `budget ${this.promptBudget}, room ${room}); consider raising TOKEN_SAFETY_MARGIN`,
+      );
 
     // 6. Normal mode: a confident correction is applied without asking (the
     //    answer already used it). Developer mode confirms on a card instead, and a
@@ -319,8 +379,15 @@ export class ChatService extends IChatService {
       !signal.aborted
     ) {
       const applied = await applyCorrection(proposal, {
-        replaceInChunk: (id, before, after) =>
-          this.chunkService.replaceInChunk(id, before, after),
+        replaceInChunk: (id, before, after, starts) =>
+          this.chunkService.replaceInChunk(id, before, after, starts),
+        createOverride: (chunkId, before, after) =>
+          this.chunkService.createOverride(
+            conversationId,
+            chunkId,
+            before,
+            after,
+          ),
         getNote: async (id) =>
           (await this.documentService.getDocument(id)).note,
         setNote: (id, note) =>
@@ -452,27 +519,32 @@ export class ChatService extends IChatService {
   }
 
   /**
-   * Attaches the real keyframe of the best video hits, so the vision model sees
-   * the frame and not only its caption. Capped, since each image costs context.
+   * Builds the prompt, then attaches the real picture (video keyframe or
+   * image item) of exactly the excerpts buildPrompt chose for one, so the
+   * vision model sees it and not only its caption. A picture that cannot be
+   * read is dropped and the prompt rebuilt without it, so every
+   * "[image k attached]" label still matches the k-th image.
    */
-  private async withKeyframes(hits: ContextHit[]): Promise<ContextHit[]> {
-    let budget = this.config.maxPromptImages;
-    const out: ContextHit[] = [];
-    for (const h of hits) {
-      if (!h.framePath || budget <= 0) {
-        out.push(h);
-        continue;
+  private async withPictures(input: PromptInput): Promise<BuiltPrompt> {
+    let hits = input.hits;
+    for (;;) {
+      const prompt = buildPrompt({ ...input, hits });
+      const images: string[] = [];
+      const unreadable = new Set<string>();
+      for (const h of withPictures(prompt.used)) {
+        try {
+          const file = await readFile(this.storage.fromRelative(h.framePath!));
+          images.push(file.toString('base64'));
+        } catch (e) {
+          this.logger.warn(`picture ${h.framePath}: ${(e as Error).message}`);
+          unreadable.add(h.chunkId);
+        }
       }
-      try {
-        const image = await readFile(this.storage.fromRelative(h.framePath));
-        out.push({ ...h, images: [image.toString('base64')] });
-        budget--;
-      } catch (e) {
-        this.logger.warn(`keyframe ${h.framePath}: ${(e as Error).message}`);
-        out.push(h);
-      }
+      if (unreadable.size === 0) return attachImages(prompt, images);
+      hits = hits.map((h) =>
+        unreadable.has(h.chunkId) ? { ...h, hasFrame: false } : h,
+      );
     }
-    return out;
   }
 
   async assertAttachmentsReady(
@@ -525,6 +597,7 @@ export class ChatService extends IChatService {
    * every chunk of `documentIds`. Returns null when there is nothing to propose.
    */
   private async proposeCorrection(
+    conversationId: string,
     condensed: Condensed,
     cited: Citation[],
     focusFileIds: string[],
@@ -534,26 +607,43 @@ export class ChatService extends IChatService {
     const edits: CorrectionView['edits'] = [];
     if (condensed.correction) {
       const { wrong, right } = condensed.correction;
-      const candidates = new Map<
-        string,
-        Chunk & { filename: string; modality: string }
-      >();
+      type Candidate = Chunk & {
+        filename: string;
+        modality: string;
+        scope: 'library' | 'conversation';
+      };
+      // Library items are shared by every chat: their corrections become
+      // overrides for this chat only. This chat's attachments are edited.
+      const docs = new Map<string, Document | null>();
+      const docOf = async (id: string) => {
+        if (!docs.has(id))
+          docs.set(
+            id,
+            await this.documentService.getDocument(id).catch(() => null),
+          );
+        return docs.get(id) ?? null;
+      };
+      const scopeOf = (d: Document): Candidate['scope'] =>
+        d.scope === 'conversation' && d.conversationId === conversationId
+          ? 'conversation'
+          : 'library';
+      const candidates = new Map<string, Candidate>();
       for (const c of cited) {
         if (candidates.has(c.chunkId)) continue;
         const chunk = await this.chunkService
           .getChunk(c.chunkId)
           .catch(() => null);
-        if (chunk)
+        const doc = chunk ? await docOf(chunk.documentId) : null;
+        if (chunk && doc)
           candidates.set(chunk.id, {
             ...chunk,
             filename: c.filename,
             modality: c.modality,
+            scope: scopeOf(doc),
           });
       }
       for (const documentId of documentIds) {
-        const doc = await this.documentService
-          .getDocument(documentId)
-          .catch(() => null);
+        const doc = await docOf(documentId);
         if (!doc) continue;
         const chunks = await this.chunkService.listChunks(documentId);
         for (const chunk of chunks) {
@@ -562,20 +652,25 @@ export class ChatService extends IChatService {
               ...chunk,
               filename: doc.filename,
               modality: doc.modality,
+              scope: scopeOf(doc),
             });
         }
       }
       // Each chunk's best match, then only the best of those: a similar line
-      // elsewhere is not the one the user meant (a repeated chorus ties).
+      // elsewhere is not the one the user meant (a repeated chorus ties, and
+      // every tied occurrence in a chunk is one edit with several offsets).
       const found = [...candidates.values()].flatMap((chunk) =>
         locatePhrase(chunk.content, wrong, right).map((m) => ({ ...m, chunk })),
       );
-      const seen = new Set<string>();
+      const byKey = new Map<string, CorrectionView['edits'][number]>();
       for (const { chunk, ...m } of bestMatches(found)) {
         const key = `${chunk.id}:${m.before}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        edits.push({
+        const existing = byKey.get(key);
+        if (existing) {
+          existing.starts.push(m.start);
+          continue;
+        }
+        const edit: CorrectionView['edits'][number] = {
           chunkId: chunk.id,
           documentId: chunk.documentId,
           filename: chunk.filename,
@@ -584,10 +679,14 @@ export class ChatService extends IChatService {
           endMs: chunk.endMs,
           before: m.before,
           after: m.after,
+          starts: [m.start],
+          scope: chunk.scope,
           context: contextAround(chunk.content, m),
           occurrences: chunk.content.split(m.before).length - 1,
           confident: isStrongMatch(m),
-        });
+        };
+        byKey.set(key, edit);
+        edits.push(edit);
       }
     }
 
@@ -687,44 +786,95 @@ export class ChatService extends IChatService {
    * Hybrid search over everything in scope, plus a search limited to the files
    * the user points at. A small pointed-at item comes whole, in document order
    * (FOCUS_WHOLE_MAX_CHUNKS); larger ones give their FOCUS_TOP_K best chunks.
+   *
+   * Re-querying: the router's rewrite and the message as typed are both
+   * searched when they differ (a rewrite can drop the very word that matches),
+   * and fused. The keyword half of each search also looks for the stored,
+   * misheard wording of any override the question uses.
+   *
+   * Reranking: with the reranker on, more candidates are fetched and the
+   * cross-encoder scores them against the question as this chat reads them.
    */
   private async search(
     query: string,
+    typed: string,
     conversationId: string,
     focusFileIds: string[],
     searchable: Document[],
-  ): Promise<[SearchHit[], SearchHit[]]> {
-    const embedding = await this.ollama.embedQuery(query);
+    overrides: ChunkOverride[],
+  ): Promise<{
+    hits: SearchHit[];
+    focusHits: SearchHit[];
+    rerank: Map<string, number> | null;
+  }> {
+    const queries = [
+      query,
+      ...(typed.trim().toLowerCase() !== query.trim().toLowerCase()
+        ? [typed]
+        : []),
+    ];
+    const embeddings = await Promise.all(
+      queries.map((q) => this.ollama.embedQuery(q)),
+    );
     const chunkCount = new Map(searchable.map((d) => [d.id, d.chunkCount]));
     const whole = focusFileIds.filter((id) => {
       const n = chunkCount.get(id) ?? 0;
       return n > 0 && n <= FOCUS_WHOLE_MAX_CHUNKS;
     });
     const partial = focusFileIds.filter((id) => !whole.includes(id));
-    const searchIn = (documentIds: string[], topK: number) =>
+    const searchIn = (
+      documentIds: string[],
+      topK: number,
+      i = 0, // which query
+    ) =>
       this.chunkService.searchChunks({
-        embedding,
-        queryText: query,
+        embedding: embeddings[i],
+        queryText: expandWithOverrides(queries[i], overrides),
         conversationId,
         topK,
         documentIds,
       });
-    const [hits, wholeHits, partialHits] = await Promise.all([
-      searchIn([], this.config.topK),
+    const candidates = this.reranker.enabled
+      ? Math.max(this.config.rerankCandidates, this.config.topK)
+      : this.config.topK;
+    const [lists, wholeHits, partialHits] = await Promise.all([
+      Promise.all(queries.map((_, i) => searchIn([], candidates, i))),
       // One search per whole item, sized to its chunk count, then put back in
-      // reading order (chunkIndex) so a summary follows the document.
+      // reading order (chunkIndex) so a summary follows the document. With
+      // hnsw.iterative_scan this returns every chunk of the item, and keeps
+      // each chunk's similarity for the retrieval panel.
       Promise.all(
         whole.map((id) =>
           searchIn([id], chunkCount.get(id)!).then((h) =>
             h.sort((x, y) => x.chunk!.chunkIndex - y.chunk!.chunkIndex),
           ),
         ),
-      ).then((lists) => lists.flat()),
+      ).then((l) => l.flat()),
       partial.length
         ? searchIn(partial, FOCUS_TOP_K)
         : Promise.resolve([] as SearchHit[]),
     ]);
-    return [hits, [...wholeHits, ...partialHits]];
+    const hits = fuseHitLists(lists);
+    const focusHits = [...wholeHits, ...partialHits];
+
+    // The reranker reads each candidate as this chat would (overrides applied).
+    let rerank: Map<string, number> | null = null;
+    const focusIds = new Set(focusHits.map((h) => h.chunk!.id));
+    const toScore = hits.filter((h) => !focusIds.has(h.chunk!.id));
+    if (this.reranker.enabled && toScore.length) {
+      const overridesOf = groupByChunk(overrides);
+      const scores = await this.reranker.rerank(
+        query,
+        toScore.map(
+          (h) =>
+            applyOverrides(h.chunk!.content, overridesOf.get(h.chunk!.id) ?? [])
+              .content,
+        ),
+      );
+      if (scores)
+        rerank = new Map(toScore.map((h, i) => [h.chunk!.id, scores[i]]));
+    }
+    return { hits, focusHits, rerank };
   }
 
   /**
@@ -753,26 +903,30 @@ export class ChatService extends IChatService {
     );
   }
 
-  private retrievalView(
-    route: Route,
-    inventory: InventoryItem[] | undefined,
-    query: string,
-    hits: SearchHit[],
-    focusIds: Set<string>,
-    used: NumberedHit[],
-    prompt: { estimatedTokens: number; historyTurns: number },
-  ): RetrievalView {
-    const nById = new Map(used.map((h) => [h.chunkId, h.n]));
+  private retrievalView(v: {
+    route: Route;
+    inventory: InventoryItem[] | undefined;
+    query: string;
+    hits: SearchHit[];
+    focusIds: Set<string>;
+    keptBy: Map<string, KeptBy>;
+    rerank: Map<string, number> | null;
+    overridden: Set<string>;
+    prompt: BuiltPrompt;
+  }): RetrievalView {
+    const nById = new Map(v.prompt.used.map((h) => [h.chunkId, h.n]));
     return {
-      route,
-      ...(inventory ? { items: inventory } : {}),
-      query,
+      route: v.route,
+      ...(v.inventory ? { items: v.inventory } : {}),
+      query: v.query,
       threshold: this.config.minSimilarity,
-      estimatedPromptTokens: prompt.estimatedTokens,
-      historyTurns: prompt.historyTurns,
-      hits: hits.map((h) => {
+      rerankThreshold: v.rerank ? this.config.rerankMinScore : null,
+      estimatedPromptTokens: v.prompt.estimatedTokens,
+      historyTurns: v.prompt.historyTurns,
+      hits: v.hits.map((h) => {
         const c = h.chunk!;
         const n = nById.get(c.id) ?? null;
+        const keptBy = v.keptBy.get(c.id) ?? null;
         return {
           chunkId: c.id,
           documentId: c.documentId,
@@ -785,20 +939,37 @@ export class ChatService extends IChatService {
           vectorRank: h.vectorRank,
           textRank: h.textRank,
           rrfScore: h.rrfScore,
+          rerankScore: v.rerank?.get(c.id) ?? null,
           tokenCount: c.tokenCount,
           hasFrame: !!c.framePath,
+          page: c.page ?? 0,
           n,
-          focus: focusIds.has(c.id),
+          focus: v.focusIds.has(c.id),
+          keptBy,
+          overridden: v.overridden.has(c.id),
           reason:
             n !== null
               ? 'used'
-              : !focusIds.has(c.id) && h.similarity < this.config.minSimilarity
+              : keptBy === null
                 ? 'below-threshold'
                 : 'over-budget',
         };
       }),
     };
   }
+}
+
+/** Overrides by chunk id, oldest first. */
+function groupByChunk(
+  overrides: ChunkOverride[],
+): Map<string, ChunkOverride[]> {
+  const out = new Map<string, ChunkOverride[]>();
+  for (const o of overrides) {
+    const list = out.get(o.chunkId) ?? [];
+    list.push(o);
+    out.set(o.chunkId, list);
+  }
+  return out;
 }
 
 /** Cards beyond this many would be noise; the inspector handles bulk fixes. */
@@ -859,6 +1030,8 @@ function toContextHit(h: SearchHit): ContextHit {
     endMs: c.endMs,
     similarity: h.similarity,
     framePath: c.framePath || undefined,
+    hasFrame: !!c.framePath,
+    page: c.page || undefined,
     note: h.note,
     edited: c.edited,
   };
@@ -876,6 +1049,7 @@ function toCitation(h: NumberedHit, answer: string): Citation {
     similarity: h.similarity,
     snippet: h.content.slice(0, 280),
     hasFrame: !!h.framePath,
+    page: h.page ?? 0,
     cited: new RegExp(`\\[${h.n}\\]`).test(answer),
   };
 }

@@ -15,6 +15,7 @@ import {
 } from 'src/app/common/constants/grpc.constants';
 import { INGEST_QUEUE } from 'src/app/common/constants/queue.constants';
 import { OllamaService } from 'src/app/modules/ai/domain/services/ollama.service';
+import { RerankerService } from 'src/app/modules/ai/domain/services/reranker.service';
 import {
   HealthCheck,
   HealthReport,
@@ -48,6 +49,7 @@ export class HealthService extends IHealthService implements OnModuleInit {
     @Inject(CONVERSATION_HEALTH_GRPC_SERVICE)
     private readonly conversationGrpc: ClientGrpc,
     private readonly ollama: OllamaService,
+    private readonly reranker: RerankerService,
     @InjectQueue(INGEST_QUEUE) private readonly queue: Queue,
   ) {
     super();
@@ -108,9 +110,23 @@ export class HealthService extends IHealthService implements OnModuleInit {
         }),
       ]);
     const services = { database, conversations, ollama, ingestion, whisper };
+    const reranker = !this.reranker.enabled
+      ? {
+          enabled: false,
+          ok: true,
+          detail: 'off (similarity and keyword cutoffs)',
+        }
+      : (await this.reranker.ping())
+        ? { enabled: true, ok: true, detail: c.rerankUrl }
+        : {
+            enabled: true,
+            ok: false,
+            detail: `${c.rerankUrl} not answering; using the similarity and keyword cutoffs`,
+          };
     return {
       ok: Object.values(services).every((s) => s.ok),
       ...services,
+      reranker,
       models: {
         chat: c.chatModel,
         embed: c.embedModel,
@@ -123,6 +139,8 @@ export class HealthService extends IHealthService implements OnModuleInit {
         chunkOverlap: c.chunkOverlap,
         topK: c.topK,
         minSimilarity: c.minSimilarity,
+        keywordKeep: c.keywordKeep,
+        rerankMinScore: this.reranker.enabled ? c.rerankMinScore : null,
       },
     };
   }

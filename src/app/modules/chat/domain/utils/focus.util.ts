@@ -16,42 +16,6 @@ export const FOCUS_TOP_K = 3;
  */
 export const FOCUS_WHOLE_MAX_CHUNKS = 8;
 
-export interface Scored {
-  chunk?: { id: string };
-  similarity: number;
-}
-
-export interface MergedHits<T extends Scored> {
-  /** In prompt order: in-scope chunks first, then the others that pass the cutoff. */
-  relevant: T[];
-  /** Chunk ids that came from the in-scope files. */
-  focusIds: Set<string>;
-  /** Every hit seen, once each (for the retrieval panel). */
-  all: T[];
-}
-
-/**
- * Combines the ordinary search with the in-scope file search. In-scope hits
- * skip the cutoff and come first, ordinary hits keep it, and a chunk found
- * by both appears once.
- */
-export function mergeWithFocus<T extends Scored>(
-  hits: T[],
-  focusHits: T[],
-  minSimilarity: number,
-): MergedHits<T> {
-  const id = (h: T) => h.chunk?.id ?? '';
-  const focusIds = new Set(focusHits.map(id));
-  const relevant = [
-    ...focusHits,
-    ...hits.filter(
-      (h) => !focusIds.has(id(h)) && h.similarity >= minSimilarity,
-    ),
-  ];
-  const all = [...focusHits, ...hits.filter((h) => !focusIds.has(id(h)))];
-  return { relevant, focusIds, all };
-}
-
 /** A file recently sent in this chat, offered to the condense step by name. */
 export interface SentFile {
   documentId: string;

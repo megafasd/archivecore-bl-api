@@ -6,10 +6,20 @@ export const MAX_NOTE_LENGTH = 500;
 /** What was changed when a correction was applied without asking, so it can be undone. */
 export interface AppliedCorrection {
   edits: {
+    /**
+     * edit: this chat's attachment was changed (undo: replace `after` back at
+     * `starts`). override: a library chunk is read differently in this chat
+     * only (undo: delete override `overrideId`).
+     */
+    kind: 'edit' | 'override';
     chunkId: string;
     documentId: string;
     before: string;
     after: string;
+    /** edit: where each replacement now starts; empty when not exact. */
+    starts: number[];
+    /** override: its id. */
+    overrideId?: string;
   }[];
   /** The note as it was before (for undo) and as it is now. */
   note: { documentId: string; previous: string; text: string } | null;
@@ -47,7 +57,19 @@ export function mergeNote(current: string, addition: string): string | null {
 }
 
 export interface ApplyDeps {
-  replaceInChunk(id: string, before: string, after: string): Promise<unknown>;
+  /** Edits a chunk at the given offsets; returns where the replacements now start. */
+  replaceInChunk(
+    id: string,
+    before: string,
+    after: string,
+    starts: number[],
+  ): Promise<{ starts: number[] }>;
+  /** Reads a correction into a chunk for this conversation only; returns the override id. */
+  createOverride(
+    chunkId: string,
+    before: string,
+    after: string,
+  ): Promise<{ id: string }>;
   getNote(documentId: string): Promise<string>;
   setNote(documentId: string, note: string): Promise<unknown>;
   /** Told about each step that could not be applied (already changed, gone, ...). */
@@ -55,10 +77,12 @@ export interface ApplyDeps {
 }
 
 /**
- * Applies a correction: each edit (every occurrence in its chunk, re-embedded
- * by the chunk service) and the note. One failing step (a 409 when the wording
- * is already gone, a deleted item) does not stop the others; only what was
- * really changed is returned.
+ * Applies a correction and the note. An edit in this chat's own attachment
+ * changes the chunk at exactly the matched offsets (re-embedded by the chunk
+ * service). An edit in a library item, which every chat searches, becomes an
+ * override for this conversation only. One failing step (a 409 when the
+ * wording is already gone, a deleted item) does not stop the others; only
+ * what really changed is returned.
  */
 export async function applyCorrection(
   p: CorrectionView,
@@ -66,14 +90,30 @@ export async function applyCorrection(
 ): Promise<AppliedCorrection> {
   const applied: AppliedCorrection = { edits: [], note: null };
   for (const e of p.edits) {
+    const base = {
+      chunkId: e.chunkId,
+      documentId: e.documentId,
+      before: e.before,
+      after: e.after,
+    };
     try {
-      await deps.replaceInChunk(e.chunkId, e.before, e.after);
-      applied.edits.push({
-        chunkId: e.chunkId,
-        documentId: e.documentId,
-        before: e.before,
-        after: e.after,
-      });
+      if (e.scope === 'library') {
+        const { id } = await deps.createOverride(e.chunkId, e.before, e.after);
+        applied.edits.push({
+          ...base,
+          kind: 'override',
+          starts: [],
+          overrideId: id,
+        });
+      } else {
+        const { starts } = await deps.replaceInChunk(
+          e.chunkId,
+          e.before,
+          e.after,
+          e.starts,
+        );
+        applied.edits.push({ ...base, kind: 'edit', starts });
+      }
     } catch (err) {
       deps.onSkip?.(`edit in chunk ${e.chunkId}`, err as Error);
     }

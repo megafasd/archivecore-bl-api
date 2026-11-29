@@ -131,6 +131,30 @@ describe('ChatController', () => {
     expect(res.chunks).toHaveLength(1);
   });
 
+  it('lets the answer finish after a disconnect, so the partial answer is saved', async () => {
+    const res = new FakeResponse();
+    let saved = false;
+    async function* answer(): AsyncGenerator<AnswerEvent> {
+      yield { event: 'token', data: { text: 'a' } };
+      res.emit('close'); // the browser goes away mid-answer
+      yield { event: 'token', data: { text: 'b' } };
+      saved = true; // the step after streaming: persisting the answer
+    }
+    await controllerWith(answer).send(
+      CONV,
+      {
+        content: 'q',
+        attachmentIds: [],
+        personality: 'neutral',
+        applyCorrections: false,
+      },
+      res as unknown as Response,
+    );
+    expect(saved).toBe(true);
+    expect(res.chunks).toHaveLength(1); // nothing written after the close
+    expect(res.ended).toBe(true);
+  });
+
   it('passes the personality and applyCorrections to the answer', async () => {
     const answer = jest.fn(async function* (): AsyncGenerator<AnswerEvent> {
       yield { event: 'token', data: { text: 'a' } };

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { loadConfig } from 'src/app/common/configs/app.config';
 import {
   LoudnessSample,
   parseLoudness,
@@ -12,6 +13,23 @@ import {
 const exec = promisify(execFile);
 const MAX_BUFFER = 64 * 1024 * 1024;
 
+/** FFMPEG_TIMEOUT_SECONDS: a stuck ffmpeg/ffprobe is killed, so the ingest queue moves on. */
+const timeoutMs = () => loadConfig().ffmpegTimeoutMs;
+
+const timedOut = (tool: string) =>
+  new Error(`${tool} took longer than ${timeoutMs() / 1000} s and was stopped`);
+
+/** ffprobe with the same timeout as ffmpeg. */
+async function ffprobe(args: string[]): Promise<string> {
+  try {
+    const { stdout } = await exec('ffprobe', args, { timeout: timeoutMs() });
+    return stdout;
+  } catch (e) {
+    if ((e as { killed?: boolean }).killed) throw timedOut('ffprobe');
+    throw e;
+  }
+}
+
 /** Runs ffmpeg (installed in the Business Layer image) and surfaces its stderr on failure. */
 export async function ffmpeg(args: string[]): Promise<string> {
   try {
@@ -20,11 +38,18 @@ export async function ffmpeg(args: string[]): Promise<string> {
       ['-hide_banner', '-nostdin', '-y', ...args],
       {
         maxBuffer: MAX_BUFFER,
+        timeout: timeoutMs(),
       },
     );
     return stderr;
   } catch (e) {
-    const err = e as { code?: string; stderr?: string; message: string };
+    const err = e as {
+      code?: string;
+      killed?: boolean;
+      stderr?: string;
+      message: string;
+    };
+    if (err.killed) throw timedOut('ffmpeg');
     if (err.code === 'ENOENT')
       throw new Error(
         'ffmpeg is not installed (it ships in the business-layer Docker image)',
@@ -36,7 +61,7 @@ export async function ffmpeg(args: string[]): Promise<string> {
 }
 
 export async function probeDurationMs(path: string): Promise<number> {
-  const { stdout } = await exec('ffprobe', [
+  const stdout = await ffprobe([
     '-v',
     'error',
     '-show_entries',
@@ -51,7 +76,7 @@ export async function probeDurationMs(path: string): Promise<number> {
 
 /** True when the file has at least one audio stream (screen recordings often have none). */
 export async function hasAudio(path: string): Promise<boolean> {
-  const { stdout } = await exec('ffprobe', [
+  const stdout = await ffprobe([
     '-v',
     'error',
     '-select_streams',

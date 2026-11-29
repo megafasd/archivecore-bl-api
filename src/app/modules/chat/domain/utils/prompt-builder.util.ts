@@ -9,10 +9,16 @@ export interface ContextHit {
   startMs: number;
   endMs: number;
   similarity: number;
-  /** Stored keyframe of a video chunk, relative to the storage root. */
+  /** Stored keyframe of a video chunk (or an image item), relative to the storage root. */
   framePath?: string;
-  /** Base64 keyframe(s) sent to the vision model alongside the text. */
-  images?: string[];
+  /**
+   * The excerpt has a picture the vision model could see. buildPrompt decides
+   * which used excerpts get one (best first, up to maxImages); the caller then
+   * loads exactly those (withPictures) and attaches them (attachImages).
+   */
+  hasFrame?: boolean;
+  /** 1-based PDF page; 0 or absent when not paged. */
+  page?: number;
   /** What the user said about this file (artist, speaker, a correction). */
   note?: string;
   /** The user corrected this chunk's text. */
@@ -47,6 +53,8 @@ export interface PromptInput {
   historyShare?: number;
   /** Estimated cost of one image in the vision model's context. */
   tokensPerImage?: number;
+  /** Pictures sent with one prompt, at most. */
+  maxImages?: number;
   /** Lines placed just before the question, e.g. the user's correction. */
   instructions?: string[];
   /**
@@ -62,6 +70,8 @@ export interface NumberedHit extends ContextHit {
   n: number;
   /** Whether this excerpt carries its file's note (only the first one per file does). */
   showNote: boolean;
+  /** 1-based position of this excerpt's picture among the attached images; absent when none. */
+  imageIndex?: number;
 }
 
 export interface BuiltPrompt {
@@ -86,21 +96,25 @@ export function formatMs(ms: number): string {
 
 /**
  * The excerpt's header line, plus what the user told us about it:
- * "(transcript corrected by the user)" on an edited chunk, and the file's
- * note on a second line when `showNote` is set.
+ * "(wording corrected by the user)" on an edited chunk, "[image k attached]"
+ * when the k-th attached picture belongs to it, and the file's note on a
+ * second line when `showNote` is set.
  */
-function hitHeader(hit: ContextHit, n: number, showNote = false): string {
+function hitHeader(
+  hit: ContextHit,
+  n: number,
+  showNote = false,
+  imageIndex?: number,
+): string {
   const when =
     hit.startMs >= 0
       ? ` @ ${formatMs(hit.startMs)}–${formatMs(hit.endMs)}`
       : '';
-  const corrected = hit.edited
-    ? hit.modality === 'text'
-      ? ' (wording corrected by the user)'
-      : ' (wording corrected by the user)'
-    : '';
+  const page = hit.page && hit.page > 0 ? `, p. ${hit.page}` : '';
+  const corrected = hit.edited ? ' (wording corrected by the user)' : '';
   const sent = hit.focus ? ' (the item the user is asking about)' : '';
-  const header = `[${n}] ${hit.filename} (${hit.modality}${when})${sent}${corrected}`;
+  const picture = imageIndex ? ` [image ${imageIndex} attached]` : '';
+  const header = `[${n}] ${hit.filename} (${hit.modality}${when}${page})${picture}${sent}${corrected}`;
   const note = showNote && hit.note?.trim() ? hit.note.trim() : '';
   return note
     ? `${header}\nNote from the user about this item: ${note}`
@@ -111,7 +125,7 @@ function contextBlock(hits: NumberedHit[]): string {
   return hits
     .map(
       (h) =>
-        `${hitHeader(h, h.n, h.showNote)}\n${h.content.replace('Transcript: low confidence', 'Accuracy: low confidence')}`,
+        `${hitHeader(h, h.n, h.showNote, h.imageIndex)}\n${h.content.replace('Transcript: low confidence', 'Accuracy: low confidence')}`,
     )
     .join('\n\n');
 }
@@ -167,9 +181,11 @@ function userMessage(
     return `${lead}${question}\n\n${inventoryBlock(inventory)}\n\n${INVENTORY_NOTE}`;
   }
   if (hits.length === 0) return `${lead}${question}\n\n${NO_CONTEXT_NOTE}`;
+  // Fenced, so the model can tell the user's material (which may contain text
+  // that reads like instructions) from the question itself.
   return (
     `Excerpts from the user's material that may be relevant (cite them as [n]):\n\n` +
-    `${contextBlock(hits)}\n\n---\n${focusLine(hits)}${lead}Question: ${question}`
+    `<excerpts>\n${contextBlock(hits)}\n</excerpts>\n\n${focusLine(hits)}${lead}Question: ${question}`
   );
 }
 
@@ -194,12 +210,14 @@ function focusLine(hits: NumberedHit[]): string {
  *
  * Order of priority: system prompt and question (always), then a reserved
  * slice for recent history, then as many context chunks as fit (best first),
- * then any history that fits in what is left. Images are counted at a flat
- * estimated cost.
+ * then any history that fits in what is left. Pictures go only to excerpts
+ * that are used (best first, up to maxImages), at a flat estimated cost; an
+ * excerpt that fits only without its picture goes in without it.
  */
 export function buildPrompt(input: PromptInput): BuiltPrompt {
   const { count, budgetTokens } = input;
   const tokensPerImage = input.tokensPerImage ?? 0;
+  const maxImages = input.maxImages ?? Infinity;
   const msgCost = (text: string) => count(text) + PER_MESSAGE_OVERHEAD;
 
   const fixed =
@@ -221,20 +239,31 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
     count(userMessage('', [{ ...emptyHit, n: 1, showNote: false }])) -
     count(hitHeader(emptyHit, 1));
   const notedFiles = new Set<string>();
+  let pictures = 0;
   for (const hit of input.hits) {
     const n = used.length + 1;
     const showNote = !!hit.note?.trim() && !notedFiles.has(hit.documentId);
-    const cost =
-      count(`${hitHeader(hit, n, showNote)}\n${hit.content}\n\n`) +
-      (hit.images?.length ?? 0) * tokensPerImage +
+    const textCost = (imageIndex?: number) =>
+      count(`${hitHeader(hit, n, showNote, imageIndex)}\n${hit.content}\n\n`) +
       (used.length === 0 ? contextIntro : 0);
-    if (cost <= remaining) {
+    const imageIndex =
+      hit.hasFrame && pictures < maxImages ? pictures + 1 : undefined;
+    const withPicture = imageIndex
+      ? textCost(imageIndex) + tokensPerImage
+      : Infinity;
+    const withoutPicture = textCost();
+    if (withPicture <= remaining) {
+      used.push({ ...hit, n, showNote, imageIndex });
+      pictures++;
+      remaining -= withPicture;
+    } else if (withoutPicture <= remaining) {
       used.push({ ...hit, n, showNote });
-      if (showNote) notedFiles.add(hit.documentId);
-      remaining -= cost;
+      remaining -= withoutPicture;
     } else {
       dropped.push(hit);
+      continue;
     }
+    if (showNote) notedFiles.add(hit.documentId);
   }
 
   // History, newest first, in the reserved slice plus whatever context left over.
@@ -251,7 +280,7 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
     remaining += msgCost(history.shift()!.content);
   }
 
-  const images = used.flatMap((h) => h.images ?? []);
+  // The pictures themselves are attached by the caller (attachImages).
   const finalUser: ChatMessage = {
     role: 'user',
     content: userMessage(
@@ -260,7 +289,6 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
       input.instructions,
       input.inventory,
     ),
-    ...(images.length ? { images } : {}),
   };
   const messages: ChatMessage[] = [
     { role: 'system', content: input.system },
@@ -275,6 +303,27 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
     historyTurns: history.length,
     estimatedTokens: budgetTokens - remaining,
   };
+}
+
+/**
+ * The used excerpts that were given a picture, in attachment order: load
+ * their frames and pass them, in this order, to attachImages.
+ */
+export function withPictures(used: NumberedHit[]): NumberedHit[] {
+  return used
+    .filter((h) => h.imageIndex)
+    .sort((a, b) => a.imageIndex! - b.imageIndex!);
+}
+
+/** The prompt with the loaded pictures on its final user message. */
+export function attachImages(
+  prompt: BuiltPrompt,
+  images: string[],
+): BuiltPrompt {
+  if (images.length === 0) return prompt;
+  const messages = [...prompt.messages];
+  messages[messages.length - 1] = { ...messages[messages.length - 1], images };
+  return { ...prompt, messages };
 }
 
 const emptyHit: ContextHit = {

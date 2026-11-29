@@ -1,35 +1,4 @@
-import { mergeWithFocus, parseCondensed, recentSentFiles } from './focus.util';
-
-const hit = (id: string, similarity: number) => ({ chunk: { id }, similarity });
-
-describe('mergeWithFocus', () => {
-  it('puts in-scope chunks first and lets them skip the cutoff', () => {
-    const ordinary = [hit('lib-1', 0.6), hit('song-1', 0.4), hit('lib-2', 0.3)];
-    const focus = [hit('song-1', 0.4), hit('song-2', 0.29)];
-    const m = mergeWithFocus(ordinary, focus, 0.45);
-    expect(m.relevant.map((h) => h.chunk.id)).toEqual([
-      'song-1',
-      'song-2',
-      'lib-1',
-    ]);
-    expect([...m.focusIds]).toEqual(['song-1', 'song-2']);
-  });
-
-  it('lists every hit once for the retrieval panel', () => {
-    const m = mergeWithFocus(
-      [hit('a', 0.5), hit('b', 0.2)],
-      [hit('b', 0.2)],
-      0.45,
-    );
-    expect(m.all.map((h) => h.chunk.id)).toEqual(['b', 'a']);
-  });
-
-  it('is the plain cutoff when no file is in scope', () => {
-    const m = mergeWithFocus([hit('a', 0.5), hit('b', 0.44)], [], 0.45);
-    expect(m.relevant.map((h) => h.chunk.id)).toEqual(['a']);
-    expect(m.focusIds.size).toBe(0);
-  });
-});
+import { parseCondensed, recentSentFiles } from './focus.util';
 
 describe('recentSentFiles', () => {
   const msg = (role: string, ...files: string[]) => ({
