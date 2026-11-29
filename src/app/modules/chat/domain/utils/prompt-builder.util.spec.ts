@@ -133,10 +133,10 @@ describe('user corrections in the prompt', () => {
     );
     const user = p.messages.at(-1)!.content;
     expect(
-      user.split(`Note from the user about this file: ${note}`),
+      user.split(`Note from the user about this item: ${note}`),
     ).toHaveLength(2);
     expect(user).toMatch(
-      /\[1\] band\.mp3[^\n]*\nNote from the user about this file/,
+      /\[1\] band\.mp3[^\n]*\nNote from the user about this item/,
     );
     expect(p.used.map((h) => h.showNote)).toEqual([true, false, false]);
   });
@@ -147,22 +147,43 @@ describe('user corrections in the prompt', () => {
     );
     const user = p.messages.at(-1)!.content;
     expect(user).toContain(
-      'band.mp3 (audio @ 0:00–0:30) (transcript corrected by the user)',
+      'band.mp3 (audio @ 0:00–0:30) (wording corrected by the user)',
     );
-    expect(user).toContain('file5.txt (text) (text corrected by the user)');
+    expect(user).toContain('file5.txt (text) (wording corrected by the user)');
   });
 
   it('marks excerpts from a file the user sent', () => {
     const p = buildPrompt(base({ hits: [song(0, { focus: true }), hit(5)] }));
     const user = p.messages.at(-1)!.content;
     expect(user).toContain(
-      '[1] band.mp3 (audio @ 0:00–0:30) (the file the user is asking about)',
+      '[1] band.mp3 (audio @ 0:00–0:30) (the item the user is asking about)',
     );
     expect(user).toContain('[2] file5.txt (text)\n');
     expect(user).toContain(
-      'The question is about this file the user sent: band.mp3. Answer from its excerpts',
+      'The question is about this item the user sent: band.mp3. Answer from its excerpts',
     );
     expect(user.endsWith('Question: What is up?')).toBe(true);
+  });
+
+  it('relabels the low-confidence marker without the word transcript', () => {
+    const p = buildPrompt(
+      base({
+        hits: [song(0, { content: 'la la\nTranscript: low confidence' })],
+      }),
+    );
+    const user = p.messages.at(-1)!.content;
+    expect(user).toContain('la la\nAccuracy: low confidence');
+    expect(user).not.toContain('Transcript:');
+  });
+
+  it('does not call the material files', () => {
+    expect(NO_CONTEXT_NOTE).toBe(
+      '(Nothing the user has shared is relevant to this question. Answer without citation numbers.)',
+    );
+    const p = buildPrompt(base({ hits: [hit(1)] }));
+    expect(p.messages.at(-1)!.content).toContain(
+      "Excerpts from the user's material that may be relevant",
+    );
   });
 
   it('names no file when nothing is in scope', () => {

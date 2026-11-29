@@ -8,6 +8,7 @@ import {
   Res,
 } from '@nestjs/common';
 import {
+  ApiConflictResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -41,12 +42,18 @@ export class ChatController {
   })
   @ApiOkResponse({ description: 'text/event-stream' })
   @ApiNotFoundResponse()
+  @ApiConflictResponse({
+    description: 'An attached file is still being processed',
+  })
   async send(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: SendMessageDto,
     @Res() res: Response,
   ): Promise<void> {
-    await this.conversationService.getConversation(id); // 404 before the stream starts
+    // 404 / 409 before the stream starts: an attachment still being processed
+    // has no chunks yet, so answering now would silently ignore it.
+    await this.conversationService.getConversation(id);
+    await this.chatService.assertAttachmentsReady(id, body.attachmentIds ?? []);
 
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -73,6 +80,7 @@ export class ChatController {
         body.content,
         abort.signal,
         body.attachmentIds ?? [],
+        body.personality ?? 'neutral',
       )) {
         if (abort.signal.aborted) break;
         write(e.event, e.data);

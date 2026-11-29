@@ -17,6 +17,7 @@ describe('SendMessageDto', () => {
     expect(messages).toEqual([]);
     expect(dto.content).toBe('hi');
     expect(dto.attachmentIds).toEqual([]);
+    expect(dto.personality).toBe('neutral');
   });
 
   it('requires non-blank content', async () => {
@@ -38,5 +39,16 @@ describe('SendMessageDto', () => {
     expect(
       (await check({ content: 'q', attachmentIds: ['nope'] })).messages,
     ).toContain('attachmentIds must be an array of UUIDs');
+  });
+
+  it('accepts only known personalities', async () => {
+    const ok = await check({ content: 'q', personality: 'ultron' });
+    expect(ok.messages).toEqual([]);
+    expect(ok.dto.personality).toBe('ultron');
+    expect(
+      (await check({ content: 'q', personality: 'loki' })).messages,
+    ).toContain(
+      'personality must be one of neutral, vision, edith, friday, ultron',
+    );
   });
 });

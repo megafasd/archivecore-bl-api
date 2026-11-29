@@ -1,15 +1,19 @@
 // Asks questions in a fresh conversation and prints retrieval, answer, citations and tokens.
-//   node scripts/ask.mjs "question 1" "question 2" ...
+//   node scripts/ask.mjs [--personality=<id>] "question 1" "question 2" ...
 const base = process.env.API ?? 'http://localhost:3000/rag/v1';
 const conv = await (await fetch(`${base}/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json();
 
+const args = process.argv.slice(2);
+const personality = args.find((a) => a.startsWith('--personality='))?.split('=')[1];
+const questions = args.filter((a) => !a.startsWith('--personality='));
+
 const fmt = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
 
-for (const q of process.argv.slice(2)) {
+for (const q of questions) {
   const res = await fetch(`${base}/conversations/${conv.id}/messages`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ content: q }),
+    body: JSON.stringify({ content: q, ...(personality ? { personality } : {}) }),
   });
   let retrieval, done, error;
   for (const block of (await res.text()).split('\n\n')) {

@@ -82,26 +82,29 @@ function hitHeader(hit: ContextHit, n: number, showNote = false): string {
       : '';
   const corrected = hit.edited
     ? hit.modality === 'text'
-      ? ' (text corrected by the user)'
-      : ' (transcript corrected by the user)'
+      ? ' (wording corrected by the user)'
+      : ' (wording corrected by the user)'
     : '';
-  const sent = hit.focus ? ' (the file the user is asking about)' : '';
+  const sent = hit.focus ? ' (the item the user is asking about)' : '';
   const header = `[${n}] ${hit.filename} (${hit.modality}${when})${sent}${corrected}`;
   const note = showNote && hit.note?.trim() ? hit.note.trim() : '';
   return note
-    ? `${header}\nNote from the user about this file: ${note}`
+    ? `${header}\nNote from the user about this item: ${note}`
     : header;
 }
 
 function contextBlock(hits: NumberedHit[]): string {
   return hits
-    .map((h) => `${hitHeader(h, h.n, h.showNote)}\n${h.content}`)
+    .map(
+      (h) =>
+        `${hitHeader(h, h.n, h.showNote)}\n${h.content.replace('Transcript: low confidence', 'Accuracy: low confidence')}`,
+    )
     .join('\n\n');
 }
 
 /** Small models copy the [n] habit even with no excerpts; say so explicitly. */
 export const NO_CONTEXT_NOTE =
-  "(No excerpts from the user's files are relevant to this question. Answer without citation numbers.)";
+  '(Nothing the user has shared is relevant to this question. Answer without citation numbers.)';
 
 function userMessage(
   question: string,
@@ -111,7 +114,7 @@ function userMessage(
   const lead = instructions.map((l) => `${l}\n`).join('');
   if (hits.length === 0) return `${lead}${question}\n\n${NO_CONTEXT_NOTE}`;
   return (
-    `Excerpts from the user's files that may be relevant (cite them as [n]):\n\n` +
+    `Excerpts from the user's material that may be relevant (cite them as [n]):\n\n` +
     `${contextBlock(hits)}\n\n---\n${focusLine(hits)}${lead}Question: ${question}`
   );
 }
@@ -127,8 +130,8 @@ function focusLine(hits: NumberedHit[]): string {
   if (names.length === 0) return '';
   const which =
     names.length === 1
-      ? `this file the user sent: ${names[0]}`
-      : `these files the user sent: ${names.join(', ')}`;
+      ? `this item the user sent: ${names[0]}`
+      : `these items the user sent: ${names.join(', ')}`;
   return `The question is about ${which}. Answer from its excerpts; use other excerpts only if they clearly help.\n`;
 }
 

@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
 import { readFile } from 'node:fs/promises';
 import {
   Chunk,
@@ -33,6 +33,7 @@ import {
   HistoryTurn,
   NumberedHit,
 } from '../utils/prompt-builder.util';
+import { Personality, systemPrompt } from '../utils/personality.util';
 import {
   Citation,
   CorrectionView,
@@ -40,22 +41,6 @@ import {
   RetrievalView,
   toMessageView,
 } from '../utils/views.util';
-
-export const SYSTEM_PROMPT = `You are the assistant in a demo of retrieval-augmented generation (RAG).
-Some questions arrive with numbered excerpts retrieved from the user's uploaded text, audio and video files.
-- If the excerpts answer the question, answer from them and cite each fact inline with its number, like [1] or [2][3].
-- If they are irrelevant or there are none, answer from general knowledge and do not mention the excerpts.
-  If general knowledge cannot answer it (for example, a private name or code), say briefly that you don't know.
-- Only cite numbers that appear in the current message's excerpts. With no excerpts, use no brackets at all.
-- Audio and video excerpts are transcripts and visual descriptions with timestamps; mention the timestamp when it helps.
-- Those transcripts are automatic and can contain mishearings, especially in songs and noisy audio. A "Transcript: low confidence" line marks passages that are more likely wrong.
-- When the user corrects a transcript or states a fact about a file (artist, title, speaker, what a line says), accept it and reason from it even if an excerpt disagrees; say the transcript appears to have misheard it. Never insist on the excerpt over the user.
-- A "Note from the user" under an excerpt header is authoritative for that file, and so is an excerpt marked as corrected by the user.
-- When the message names the file the question is about, "this file", "the song" and so on mean that file: answer from its excerpts.
-- Never carry details from one file over to another. State facts about a file only if they come from its excerpts, its note, or the user's messages.
-- Attached images are keyframes of the video excerpts, in excerpt order; read them for details the text may miss.
-- Delivery: and Tone: lines are rough automatic hints about how a passage was said and the feeling its words express. Mention them for questions about manner or mood, but do not build interpretations on them.
-Answer in Markdown, concisely.`;
 
 const CONDENSE_PROMPT = `Rewrite the user's latest message as one standalone search query that can be understood without the conversation.
 Resolve pronouns and references using the conversation. Keep names, numbers and key terms.
@@ -90,6 +75,7 @@ export class ChatService extends IChatService {
     text: string,
     signal: AbortSignal,
     attachmentIds: string[] = [],
+    personality: Personality = 'neutral',
   ): AsyncGenerator<AnswerEvent> {
     const past = await this.messageService.listMessages(conversationId);
     const attachments = await this.resolveAttachments(
@@ -193,7 +179,7 @@ export class ChatService extends IChatService {
 
     const prompt = buildPrompt({
       instructions: correctionInstructions(condensed),
-      system: SYSTEM_PROMPT,
+      system: systemPrompt(personality),
       history,
       hits: await this.withKeyframes(
         merged.relevant.map((h) => ({
@@ -285,6 +271,23 @@ export class ChatService extends IChatService {
       }
     }
     return out;
+  }
+
+  async assertAttachmentsReady(
+    conversationId: string,
+    attachmentIds: string[],
+  ): Promise<void> {
+    const busy: string[] = [];
+    for (const id of [...new Set(attachmentIds)]) {
+      const d = await this.documentService.getDocument(id).catch(() => null);
+      if (!d || d.conversationId !== conversationId) continue;
+      if (d.status !== 'ready' && d.status !== 'failed')
+        busy.push(`${d.filename} (${d.status})`);
+    }
+    if (busy.length)
+      throw new ConflictException(
+        `Still processing: ${busy.join(', ')}. Send the message once ${busy.length > 1 ? 'they are' : 'it is'} ready.`,
+      );
   }
 
   /**
@@ -527,11 +530,11 @@ export function correctionInstructions(c: Condensed): string[] {
       ? `"${c.correction.wrong}" should be "${c.correction.right}"`
       : `the right wording is "${c.correction.right}"`;
     lines.push(
-      `Correction from the user: ${what}. Treat the corrected wording as right, even where an excerpt or an earlier answer says otherwise, and say the transcript misheard it.`,
+      `Correction from the user: ${what}. Treat the corrected wording as right, even where an excerpt or an earlier answer says otherwise, and say it was misheard.`,
     );
   }
   if (c.fact) {
-    lines.push(`The user states: "${c.fact}". Treat it as true for that file.`);
+    lines.push(`The user states: "${c.fact}". Treat it as true for that item.`);
   }
   return lines;
 }

@@ -2,11 +2,14 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
   IsArray,
+  IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
   IsUUID,
 } from 'class-validator';
+import { PERSONALITY_IDS } from '../utils/personality.util';
+import type { Personality } from '../utils/personality.util';
 
 export class SendMessageDto {
   @ApiProperty({ example: 'What does the speaker say about pricing?' })
@@ -30,4 +33,15 @@ export class SendMessageDto {
     message: 'attachmentIds must be an array of UUIDs',
   })
   attachmentIds: string[] = [];
+
+  @ApiPropertyOptional({
+    enum: PERSONALITY_IDS,
+    default: 'neutral',
+    description: 'Tone of the answer. Facts and citations do not change.',
+  })
+  @IsOptional()
+  @IsIn(PERSONALITY_IDS, {
+    message: `personality must be one of ${PERSONALITY_IDS.join(', ')}`,
+  })
+  personality: Personality = 'neutral';
 }
