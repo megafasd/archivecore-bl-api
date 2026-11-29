@@ -24,6 +24,79 @@ export const MAX_ASKED_BEFORE = 5;
 export const SUGGESTION_DUPLICATE_SIMILARITY = 0.75;
 
 /**
+ * Cosine alone cannot tell "same subject" from "same question": "What time does
+ * the weekly sync start?" scores 0.911 against "where is the weekly sync?" (a
+ * different question), "Can you summarize Paper Lantern?" only 0.782 against
+ * "Summarize Paper Lantern.mp3." (the same one). So between
+ * SUGGESTION_DUPLICATE_SIMILARITY and this value a suggestion counts as a
+ * duplicate only if it asks for nothing new (`newContentWords` is empty); at or
+ * above it, the wording is near-identical and it is dropped outright.
+ */
+export const SUGGESTION_SAME_ALWAYS = 0.93;
+
+/** Words that carry no subject: question words, auxiliaries, pronouns, fillers. */
+const STOPWORDS = new Set(
+  (
+    'a an the this that these those it its is are was were be been being am do does did done ' +
+    'have has had can could will would shall should may might must what which who whom whose ' +
+    'when where why how there here of in on at to for from by with about as into over under ' +
+    'and or but if than then so not no yes any some all each every me my mine you your yours ' +
+    'we our us they their them he him his she her i also just only very really much many more ' +
+    'most true actual actually please tell explain describe say says said mean means meant ' +
+    'like get gets got give find know let'
+  ).split(' '),
+);
+
+/** Nouns that only name what kind of item it is ("the song X" = "X"). */
+const ITEM_NOUNS = new Set(
+  'song songs file files recording recordings audio video videos document documents track tracks item items clip clips note notes text'.split(
+    ' ',
+  ),
+);
+
+/** Light stemming, enough for "feel"/"feeling", "carry"/"carried", "leads"/"lead". */
+function stem(word: string): string {
+  for (const suffix of ['ing', 'ied', 'ies', 'ed', 'es', 'ly', 's']) {
+    if (word.length > suffix.length + 2 && word.endsWith(suffix)) {
+      const root = word.slice(0, -suffix.length);
+      return suffix === 'ied' || suffix === 'ies' ? `${root}y` : root;
+    }
+  }
+  return word;
+}
+
+function contentWords(text: string): Set<string> {
+  return new Set(
+    text
+      .toLowerCase()
+      .replace(
+        /\.(mp3|wav|m4a|ogg|flac|aac|mp4|mov|mkv|webm|avi|txt|md|markdown|pdf)\b/g,
+        ' ',
+      )
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .split(' ')
+      // Single letters too (the "s" of "narrator's"); numbers stay.
+      .filter(
+        (w) =>
+          (w.length > 1 || /\d/.test(w)) &&
+          !STOPWORDS.has(w) &&
+          !ITEM_NOUNS.has(w),
+      )
+      .map(stem),
+  );
+}
+
+/**
+ * What a suggestion asks for beyond a question already asked: its subject words
+ * (no question words, fillers or item-kind nouns, lightly stemmed) that the
+ * asked question does not have. Empty means it asks the same thing again.
+ */
+export function newContentWords(suggestion: string, asked: string): string[] {
+  const known = contentWords(asked);
+  return [...contentWords(suggestion)].filter((w) => !known.has(w));
+}
+
+/**
  * Follow-ups must be about what the items say or show, never about the archive
  * list itself (the user asked for that). A candidate this close (cosine) to one
  * of the anchors below is dropped. Best similarity to an anchor, measured:
@@ -125,6 +198,7 @@ export async function dropNearDuplicates(
   embed: (texts: string[]) => Promise<number[][]>,
   options: {
     threshold?: number;
+    sameAlways?: number;
     max?: number;
     avoid?: string[];
     avoidThreshold?: number;
@@ -139,6 +213,7 @@ export async function dropNearDuplicates(
 ): Promise<string[]> {
   const {
     threshold = SUGGESTION_DUPLICATE_SIMILARITY,
+    sameAlways = SUGGESTION_SAME_ALWAYS,
     max = MAX_SUGGESTIONS,
     avoid = [],
     avoidThreshold = ARCHIVE_QUESTION_SIMILARITY,
@@ -166,8 +241,17 @@ export async function dropNearDuplicates(
       onDrop?.(text, 'archive', archive.sim, avoid[archive.at]);
       return;
     }
-    const dup = best(against, v);
-    if (dup.at >= 0 && dup.sim >= threshold) {
+    // A duplicate of any asked question or kept suggestion: near-identical
+    // (>= sameAlways), or close (>= threshold) and asking for nothing new.
+    const dup = against
+      .map((a, j) => ({ sim: cosine(a, v), at: j }))
+      .filter(
+        ({ sim, at }) =>
+          sim >= sameAlways ||
+          (sim >= threshold && newContentWords(text, labels[at]).length === 0),
+      )
+      .sort((x, y) => y.sim - x.sim)[0];
+    if (dup) {
       onDrop?.(text, 'duplicate', dup.sim, labels[dup.at]);
       return;
     }

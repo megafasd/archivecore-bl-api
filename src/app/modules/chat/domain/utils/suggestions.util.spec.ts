@@ -3,6 +3,9 @@ import {
   dropNearDuplicates,
   inventorySuggestions,
   namesUnreferencedItem,
+  newContentWords,
+  SUGGESTION_DUPLICATE_SIMILARITY,
+  SUGGESTION_SAME_ALWAYS,
   MAX_SUGGESTION_CHARS,
   parseSuggestions,
   SUGGESTIONS_PROMPT,
@@ -208,5 +211,116 @@ describe('namesUnreferencedItem', () => {
     expect(
       namesUnreferencedItem('What is in superLover.mp3?', ['Lover.mp3']),
     ).toBe(true);
+  });
+});
+
+describe('the duplicate rule on measured pairs', () => {
+  // [suggestion, question already asked, cosine measured with the app's
+  //  embedding model, is it really the same question?]
+  const pairs: [string, string, number, boolean][] = [
+    [
+      'What time does the weekly sync start?',
+      'where is the weekly sync?',
+      0.911,
+      false,
+    ],
+    [
+      'Is there an agenda for the weekly sync?',
+      'where is the weekly sync?',
+      0.864,
+      false,
+    ],
+    [
+      'How are unused leave days calculated at year-end?',
+      'What is the maximum carry-over limit for unused leave?',
+      0.801,
+      false,
+    ],
+    [
+      'Can Zorblax employees carry over more than 5 unused leave days?',
+      'How many days of paid annual leave do Zorblax employees get?',
+      0.815,
+      false,
+    ],
+    [
+      'Can part-time Zorblax employees carry over unused leave?',
+      'How many days of paid annual leave do Zorblax employees get?',
+      0.769,
+      false,
+    ],
+    [
+      'What happens to leave if an employee quits Zorblax?',
+      'How many days of paid annual leave do Zorblax employees get?',
+      0.752,
+      false,
+    ],
+    [
+      'What is Paper Lantern about?',
+      'what is Paper Lantern by Lorde about?',
+      0.889,
+      true,
+    ],
+    [
+      'What is the song Paper Lantern.mp3 about?',
+      'what is Paper Lantern by Lorde about?',
+      0.852,
+      true,
+    ],
+    [
+      'Can you summarize Paper Lantern?',
+      'Summarize Paper Lantern.mp3.',
+      0.782,
+      true,
+    ],
+    ['Who is in charge of the rollout?', 'who leads the rollout?', 0.936, true],
+    [
+      'How does the narrator really feel?',
+      "What is the narrator's true feeling?",
+      0.931,
+      true,
+    ],
+    [
+      'What is "Zip Up My Fly" about?',
+      'What is the song Zip Up My Fly by Malcolm Todd about?',
+      0.788,
+      true,
+    ],
+  ];
+  const isDuplicate = (s: string, a: string, sim: number) =>
+    sim >= SUGGESTION_SAME_ALWAYS ||
+    (sim >= SUGGESTION_DUPLICATE_SIMILARITY &&
+      newContentWords(s, a).length === 0);
+
+  it.each(pairs)('"%s" vs "%s" (%s): duplicate = %s', (s, a, sim, same) => {
+    expect(isDuplicate(s, a, sim)).toBe(same);
+  });
+
+  it('names what a different question asks for', () => {
+    expect(
+      newContentWords(
+        'What time does the weekly sync start?',
+        'where is the weekly sync?',
+      ).sort(),
+    ).toEqual(['start', 'time']);
+    expect(
+      newContentWords(
+        'Can you summarize Paper Lantern?',
+        'Summarize Paper Lantern.mp3.',
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe('newContentWords', () => {
+  it('keeps a single digit as a new word, drops a single letter', () => {
+    expect(
+      newContentWords('Can I carry over 5 days?', 'Can I carry over days?'),
+    ).toEqual(['5']);
+    expect(
+      newContentWords(
+        "What is the narrator's mood?",
+        'What is the narrator mood?',
+      ),
+    ).toEqual([]);
   });
 });
