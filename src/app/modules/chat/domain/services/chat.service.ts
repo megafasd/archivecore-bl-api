@@ -4,6 +4,7 @@ import {
   Chunk,
   SearchHit,
 } from 'src/app/common-proto/messages/domain_knowledge/chunk/chunk_entities';
+import type { Message } from 'src/app/common-proto/messages/domain_conversation/message/message_entities';
 import { APP_CONFIG, type AppConfig } from 'src/app/common/configs/app.config';
 import { StorageService } from 'src/app/common/services/storage.service';
 import { countTokens } from 'src/app/common/utils/token-count.util';
@@ -37,6 +38,16 @@ import {
   NumberedHit,
 } from '../utils/prompt-builder.util';
 import { resolveRoute } from '../utils/route.util';
+import {
+  dropNearDuplicates,
+  inventorySuggestions,
+  MAX_ASKED_BEFORE,
+  parseSuggestions,
+  SUGGESTIONS_FORMAT,
+  SUGGESTIONS_PROMPT,
+  suggestionsContext,
+} from '../utils/suggestions.util';
+
 import { Personality, systemPrompt } from '../utils/personality.util';
 import {
   Citation,
@@ -45,6 +56,9 @@ import {
   RetrievalView,
   toMessageView,
 } from '../utils/views.util';
+
+/** Suggestions are a nicety: never wait longer than this for them (model call + duplicate check). */
+const SUGGESTIONS_TIMEOUT_MS = 5000;
 
 const CONDENSE_PROMPT = `First choose a route for the user's latest message:
 - "inventory": it asks what the user has shared or uploaded: which items, how many, what kinds, the newest or longest one (for example "what files do I have?", "how many recordings are there?", "list my documents").
@@ -265,6 +279,104 @@ export class ChatService extends IChatService {
         usage: { ...usage, estimatedPromptTokens: prompt.estimatedTokens },
       },
     };
+
+    // 6. Follow-up suggestions, after the answer is saved and shown.
+    if (this.config.suggestionsEnabled && !signal.aborted) {
+      let items: string[] = [];
+      if (route === 'inventory') {
+        items = inventorySuggestions(inventory ?? []);
+      } else if (route === 'content') {
+        // Grounded in what the answer cited; if it cited nothing, in what it was given.
+        const cited = prompt.used.filter((h) =>
+          citations.some((c) => c.n === h.n && c.cited),
+        );
+        const excerpts = cited.length ? cited : prompt.used;
+        items = await this.suggest({
+          question: text,
+          answer,
+          excerpts,
+          askedBefore: earlierQuestions(past),
+          // This question as typed and as the router rewrote it, which resolves
+          // "this song" to the song's name.
+          askedNow: [
+            text,
+            ...(condensed.query !== text ? [condensed.query] : []),
+          ],
+        });
+      }
+      if (items.length && !signal.aborted) {
+        yield { event: 'suggestions', data: { items } };
+      }
+    }
+  }
+
+  /**
+   * Three follow-up questions grounded in the given excerpts, none of them a
+   * question already asked (word for word or reworded: checked by embedding
+   * similarity, each asked question resolved to the items it was about). Any
+   * failure, or the whole step taking over SUGGESTIONS_TIMEOUT_MS, means no
+   * suggestions, never an error.
+   */
+  private async suggest(input: {
+    question: string;
+    answer: string;
+    excerpts: NumberedHit[];
+    askedBefore: string[];
+    askedNow: string[];
+  }): Promise<string[]> {
+    const { question, answer, excerpts, askedBefore, askedNow } = input;
+    if (excerpts.length === 0) return [];
+    const startedAt = Date.now();
+    let timer: NodeJS.Timeout | undefined;
+    const work = async () => {
+      const reply = await this.ollama.complete(
+        [
+          { role: 'system', content: SUGGESTIONS_PROMPT },
+          {
+            role: 'user',
+            content: suggestionsContext(
+              question,
+              answer,
+              excerpts,
+              askedBefore,
+            ),
+          },
+        ],
+        { maxTokens: 160, temperature: 0.3, format: SUGGESTIONS_FORMAT },
+      );
+      const candidates = parseSuggestions(reply, [question, ...askedBefore]);
+      return dropNearDuplicates(
+        candidates,
+        [...askedNow, ...askedBefore],
+        (texts) => this.ollama.embedDocuments(texts),
+        undefined,
+        undefined,
+        (text, sim, matched) =>
+          this.logger.log(
+            `suggestion dropped: "${text}" ~ "${matched}" (${sim.toFixed(3)})`,
+          ),
+      );
+    };
+    try {
+      const items = await Promise.race([
+        work(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('timed out')),
+            SUGGESTIONS_TIMEOUT_MS,
+          );
+        }),
+      ]);
+      this.logger.log(
+        `suggestions: ${items.length} in ${Date.now() - startedAt} ms`,
+      );
+      return items;
+    } catch (e) {
+      this.logger.warn(`suggestions skipped: ${(e as Error).message}`);
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -629,6 +741,15 @@ export function correctionInstructions(c: Condensed): string[] {
     lines.push(`The user states: "${c.fact}". Treat it as true for that item.`);
   }
   return lines;
+}
+
+/** The user's earlier questions in this chat, newest first. */
+function earlierQuestions(past: Message[]): string[] {
+  return past
+    .filter((m) => m.role === 'user')
+    .map((m) => m.content)
+    .reverse()
+    .slice(0, MAX_ASKED_BEFORE);
 }
 
 function toContextHit(h: SearchHit): ContextHit {

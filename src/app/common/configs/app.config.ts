@@ -52,6 +52,8 @@ export interface AppConfig {
   topK: number;
   minSimilarity: number;
   answerReserveTokens: number;
+  /** Follow-up suggestions after an answer (one extra model call per content answer). */
+  suggestionsEnabled: boolean;
 }
 
 const num = (v: string | undefined, fallback: number) =>
@@ -103,6 +105,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     topK: num(env.RAG_TOP_K, 6),
     minSimilarity: num(env.RAG_MIN_SIMILARITY, 0.45),
     answerReserveTokens: num(env.ANSWER_RESERVE_TOKENS, 1024),
+    suggestionsEnabled: flag(env.SUGGESTIONS_ENABLED, true),
   };
 }
 
