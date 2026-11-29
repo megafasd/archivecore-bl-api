@@ -9,6 +9,7 @@ import type { Document } from 'src/app/common-proto/messages/domain_knowledge/do
 import type { Message } from 'src/app/common-proto/messages/domain_conversation/message/message_entities';
 import { APP_CONFIG, type AppConfig } from 'src/app/common/configs/app.config';
 import { StorageService } from 'src/app/common/services/storage.service';
+import { embeddingInput } from 'src/app/common/utils/embedding-input.util';
 import { countTokens } from 'src/app/common/utils/token-count.util';
 import { OllamaService } from 'src/app/modules/ai/domain/services/ollama.service';
 import { RerankerService } from 'src/app/modules/ai/domain/services/reranker.service';
@@ -863,7 +864,11 @@ export class ChatService extends IChatService {
     const hits = fuseHitLists(lists);
     const focusHits = [...wholeHits, ...partialHits];
 
-    // The reranker reads each candidate as this chat would (overrides applied).
+    // The reranker reads each candidate as this chat would (overrides applied),
+    // with the same `File: <name>` line it was embedded with: a chunk that does
+    // not name its subject ("Revenue target 7.2 million") is otherwise scored
+    // near 0 for a question that does ("the Orchid Line revenue target"), and
+    // dropped although vector and keyword search both ranked it first.
     let rerank: Map<string, number> | null = null;
     const focusIds = new Set(focusHits.map((h) => h.chunk!.id));
     const toScore = hits.filter((h) => !focusIds.has(h.chunk!.id));
@@ -871,10 +876,12 @@ export class ChatService extends IChatService {
       const overridesOf = groupByChunk(overrides);
       const scores = await this.reranker.rerank(
         query,
-        toScore.map(
-          (h) =>
+        toScore.map((h) =>
+          embeddingInput(
+            h.filename,
             applyOverrides(h.chunk!.content, overridesOf.get(h.chunk!.id) ?? [])
               .content,
+          ),
         ),
       );
       if (scores)

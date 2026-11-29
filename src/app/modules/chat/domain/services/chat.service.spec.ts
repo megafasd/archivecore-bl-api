@@ -249,10 +249,11 @@ describe('ChatService.answer', () => {
   it('with reranker scores, keeps and orders by them instead', async () => {
     const t = setup({ rerank: [0.05, 0.9, 0.4] });
     const events = await t.run();
+    // Scored as embedded (file name first), with this chat's override applied.
     expect(t.reranker.rerank).toHaveBeenCalledWith(expect.any(String), [
-      'It was on the top of my mind.',
-      'Codename HERON-42.',
-      'unrelated',
+      'File: song.txt\nIt was on the top of my mind.',
+      'File: song.txt\nCodename HERON-42.',
+      'File: song.txt\nunrelated',
     ]);
     const retrieval = events.find((e) => e.event === 'retrieval')!.data;
     expect(
