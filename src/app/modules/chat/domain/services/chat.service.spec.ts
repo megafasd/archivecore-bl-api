@@ -9,6 +9,7 @@ import { IConversationService } from 'src/app/modules/conversation/domain/interf
 import { IMessageService } from 'src/app/modules/conversation/domain/interfaces/message-service.interface';
 import { IDocumentService } from 'src/app/modules/document/domain/interfaces/document-service.interface';
 import type { AnswerEvent } from '../types/answer-event.types';
+import { NO_CONTEXT_NOTE } from '../utils/prompt-builder.util';
 import { ChatService } from './chat.service';
 
 const CONV = 'c1';
@@ -263,6 +264,46 @@ describe('ChatService.answer', () => {
       rerankScore: 0.05,
       reason: 'below-threshold',
     });
+  });
+
+  it('with no excerpt, says which files mention the question’s names instead of "nothing is relevant"', async () => {
+    const t = setup({ rerank: [0.01, 0.01, 0.01] });
+    const events = await t.run(
+      new AbortController().signal,
+      'Who leads the HERON-42 project?',
+    );
+    const retrieval = events.find((e) => e.event === 'retrieval')!.data;
+    expect(retrieval.hits.every((h) => h.n === null)).toBe(true);
+    expect(retrieval.mentions).toEqual([
+      { filename: 'song.txt', terms: ['HERON-42'] },
+    ]);
+    expect(t.prompt()).toContain(
+      "(The user's files mention HERON-42 (song.txt) but say nothing that answers this question.",
+    );
+    expect(t.prompt()).not.toContain(NO_CONTEXT_NOTE);
+  });
+
+  it('with no excerpt and no mention, keeps "nothing is relevant"', async () => {
+    const t = setup({ rerank: [0.01, 0.01, 0.01] });
+    const events = await t.run(
+      new AbortController().signal,
+      'Who leads the Kessrow project?',
+    );
+    expect(events.find((e) => e.event === 'retrieval')!.data.mentions).toEqual(
+      [],
+    );
+    expect(t.prompt()).toContain(NO_CONTEXT_NOTE);
+  });
+
+  it('lists no mentions when an excerpt goes in', async () => {
+    const t = setup({ rerank: [0.9, 0.01, 0.01] });
+    const events = await t.run(
+      new AbortController().signal,
+      'Who leads the HERON-42 project?',
+    );
+    expect(events.find((e) => e.event === 'retrieval')!.data.mentions).toEqual(
+      [],
+    );
   });
 
   it('saves the partial answer when the client disconnects mid-stream', async () => {

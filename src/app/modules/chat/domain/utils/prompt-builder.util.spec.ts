@@ -9,6 +9,7 @@ import {
   INVENTORY_LIST_MAX,
   INVENTORY_NOTE,
   InventoryItem,
+  mentionNote,
   NO_CONTEXT_NOTE,
   NO_INVENTORY_LINE,
   PromptInput,
@@ -250,6 +251,52 @@ describe('user corrections in the prompt', () => {
     expect(p.messages.at(-1)!.content).toContain(
       "Excerpts from the user's material that may be relevant",
     );
+  });
+
+  describe('files that mention the question but answer nothing', () => {
+    const mentions = [
+      { filename: 'uat-glimmerfax-handbook.md', terms: ['Glimmerfax'] },
+      { filename: 'staff.txt', terms: ['Varga', 'GFX-7781'] },
+    ];
+
+    it('say so instead of "nothing is relevant", allowing only widely known facts', () => {
+      const user = buildPrompt(base({ mentions })).messages.at(-1)!.content;
+      expect(user).toBe(`What is up?\n\n${mentionNote(mentions)}`);
+      expect(user).not.toContain(NO_CONTEXT_NOTE);
+      expect(mentionNote(mentions)).toBe(
+        "(The user's files mention Glimmerfax (uat-glimmerfax-handbook.md); Varga, GFX-7781 (staff.txt) " +
+          'but say nothing that answers this question. Use general knowledge only for widely known facts; ' +
+          'Glimmerfax, Varga, GFX-7781 may be private to the user, so if the question is about ' +
+          'Glimmerfax, Varga, GFX-7781 itself, say the files do not cover it instead of describing it. ' +
+          'Answer without citation numbers.)',
+      );
+    });
+
+    it('are ignored once an excerpt goes in, and on the inventory route', () => {
+      const withHit = buildPrompt(base({ mentions, hits: [hit(1)] }));
+      expect(withHit.messages.at(-1)!.content).not.toContain('mention');
+      const listed = buildPrompt(
+        base({
+          mentions,
+          inventory: [
+            {
+              filename: 'a.txt',
+              modality: 'text',
+              durationMs: 0,
+              scope: 'library',
+            },
+          ],
+        }),
+      );
+      expect(listed.messages.at(-1)!.content).not.toContain('mention');
+    });
+
+    it('count towards the budget', () => {
+      const plain = buildPrompt(base());
+      const noted = buildPrompt(base({ mentions }));
+      expect(noted.estimatedTokens).toBeGreaterThan(plain.estimatedTokens);
+      expect(noted.estimatedTokens).toBe(actual(noted));
+    });
   });
 
   describe('inventory route', () => {

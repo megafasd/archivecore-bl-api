@@ -50,6 +50,8 @@ import { applyOverrides, expandWithOverrides } from '../utils/override.util';
 import {
   distinctiveTerms,
   fuseHitLists,
+  type Mention,
+  mentionedFiles,
   selectRelevant,
 } from '../utils/relevance.util';
 import { resolveRoute } from '../utils/route.util';
@@ -226,11 +228,12 @@ export class ChatService extends IChatService {
     //    always qualify (similarity cannot tell "summarize this file" from an
     //    unrelated question); everything else must pass the reranker, or without
     //    it the similarity cutoff or a top full-text rank (see relevance.util).
+    // As typed and as rewritten: the rewrite resolves "it" to a name.
+    const keywordTerms = distinctiveTerms(text, query);
     const merged = selectRelevant(hits, focusHits, {
       minSimilarity: this.config.minSimilarity,
       keywordKeep: this.config.keywordKeep,
-      // As typed and as rewritten: the rewrite resolves "it" to a name.
-      keywordTerms: distinctiveTerms(text, query),
+      keywordTerms,
       rerank,
       rerankMinScore: this.config.rerankMinScore,
       topK: this.config.topK,
@@ -278,6 +281,28 @@ export class ChatService extends IChatService {
       return { ...hit, content: o.content, edited: true };
     });
 
+    // Nothing passed the gate, but the candidates may still mention the
+    // question's names or codes ("Glimmerfax" in the handbook, which says
+    // nothing about dental insurance): tell the model so, rather than that
+    // nothing shared is relevant (see mentionedFiles).
+    const mentions: Mention[] =
+      route === 'content' && merged.relevant.length === 0
+        ? mentionedFiles(
+            keywordTerms,
+            merged.all.map((h) => ({
+              filename: h.filename,
+              content: applyOverrides(
+                h.chunk!.content,
+                overridesOf.get(h.chunk!.id) ?? [],
+              ).content,
+            })),
+          )
+        : [];
+    if (mentions.length)
+      this.logger.log(
+        `no excerpts; files mention ${mentions.map((m) => `${m.terms.join(', ')}: ${m.filename}`).join('; ')}`,
+      );
+
     const prompt = await this.withPictures({
       instructions: correctionInstructions(condensed),
       system: systemPrompt(personality),
@@ -285,6 +310,7 @@ export class ChatService extends IChatService {
       hits: contextHits,
       question: text,
       inventory,
+      mentions,
       budgetTokens: this.promptBudget,
       tokensPerImage: this.config.imageTokens,
       maxImages: this.config.maxPromptImages,
@@ -302,6 +328,7 @@ export class ChatService extends IChatService {
         keptBy: merged.keptBy,
         rerank,
         overridden,
+        mentions,
         prompt,
       }),
     };
@@ -925,12 +952,14 @@ export class ChatService extends IChatService {
     keptBy: Map<string, KeptBy>;
     rerank: Map<string, number> | null;
     overridden: Set<string>;
+    mentions: Mention[];
     prompt: BuiltPrompt;
   }): RetrievalView {
     const nById = new Map(v.prompt.used.map((h) => [h.chunkId, h.n]));
     return {
       route: v.route,
       ...(v.inventory ? { items: v.inventory } : {}),
+      mentions: v.mentions,
       query: v.query,
       threshold: this.config.minSimilarity,
       rerankThreshold: v.rerank ? this.config.rerankMinScore : null,

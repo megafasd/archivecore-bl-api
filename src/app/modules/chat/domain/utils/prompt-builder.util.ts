@@ -1,4 +1,5 @@
 import type { ChatMessage } from 'src/app/modules/ai/domain/services/ollama.service';
+import type { Mention } from './relevance.util';
 
 export interface ContextHit {
   chunkId: string;
@@ -62,6 +63,11 @@ export interface PromptInput {
    * It replaces excerpts for questions about what is available.
    */
   inventory?: InventoryItem[];
+  /**
+   * Files that mention the question's names or codes although none of their
+   * chunks passed the relevance gate; used only when no excerpt goes in.
+   */
+  mentions?: Mention[];
   count: (text: string) => number;
 }
 
@@ -134,6 +140,32 @@ function contextBlock(hits: NumberedHit[]): string {
 export const NO_CONTEXT_NOTE =
   '(Nothing the user has shared is relevant to this question. Answer without citation numbers.)';
 
+/**
+ * No excerpts, but the user's files mention the question's names or codes
+ * (mentionedFiles). Saying "nothing is relevant" there made a small model
+ * call a company in the user's own handbook fictional.
+ *
+ * The wording was chosen against qwen3.5:4b, 5 runs per case: two questions
+ * about a private name the files mention but do not answer (should say the
+ * files do not cover it) and two general ones a file happens to mention
+ * ("March", "NASA": should still be answered). "If general knowledge answers
+ * it, answer from that" let the model invent a backstory for the private name
+ * (0/5); limiting general knowledge to widely known facts, and saying the
+ * name may be private, gave 20/20.
+ */
+export function mentionNote(mentions: Mention[]): string {
+  const files = mentions
+    .map((m) => `${m.terms.join(', ')} (${m.filename})`)
+    .join('; ');
+  const subjects = [...new Set(mentions.flatMap((m) => m.terms))].join(', ');
+  return (
+    `(The user's files mention ${files} but say nothing that answers this question. ` +
+    `Use general knowledge only for widely known facts; ${subjects} may be private to the user, ` +
+    `so if the question is about ${subjects} itself, say the files do not cover it instead of describing it. ` +
+    'Answer without citation numbers.)'
+  );
+}
+
 /** Inventory lines listed in full; above this, the newest are listed and all are counted. */
 export const INVENTORY_LIST_MAX = 150;
 
@@ -175,12 +207,16 @@ function userMessage(
   hits: NumberedHit[],
   instructions: string[] = [],
   inventory?: InventoryItem[],
+  mentions: Mention[] = [],
 ): string {
   const lead = instructions.map((l) => `${l}\n`).join('');
   if (inventory) {
     return `${lead}${question}\n\n${inventoryBlock(inventory)}\n\n${INVENTORY_NOTE}`;
   }
-  if (hits.length === 0) return `${lead}${question}\n\n${NO_CONTEXT_NOTE}`;
+  if (hits.length === 0) {
+    const note = mentions.length ? mentionNote(mentions) : NO_CONTEXT_NOTE;
+    return `${lead}${question}\n\n${note}`;
+  }
   // Fenced, so the model can tell the user's material (which may contain text
   // that reads like instructions) from the question itself.
   return (
@@ -220,10 +256,17 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
   const maxImages = input.maxImages ?? Infinity;
   const msgCost = (text: string) => count(text) + PER_MESSAGE_OVERHEAD;
 
+  // Sized as if no excerpt fits, which is when the mention note is used.
   const fixed =
     msgCost(input.system) +
     msgCost(
-      userMessage(input.question, [], input.instructions, input.inventory),
+      userMessage(
+        input.question,
+        [],
+        input.instructions,
+        input.inventory,
+        input.mentions,
+      ),
     );
   let remaining = budgetTokens - fixed;
   const historyReserve = Math.max(
@@ -288,6 +331,7 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
       used,
       input.instructions,
       input.inventory,
+      input.mentions,
     ),
   };
   const messages: ChatMessage[] = [

@@ -142,6 +142,47 @@ export function distinctiveTerms(...texts: string[]): string[] {
   return [...out];
 }
 
+/** Files listed in the no-excerpt note, at most. */
+export const MAX_MENTIONED_FILES = 3;
+
+/** A file that mentions a distinctive term of the question. */
+export interface Mention {
+  filename: string;
+  /** The question's terms found in the file, as the question wrote them. */
+  terms: string[];
+}
+
+/**
+ * Files whose candidate chunks (or names) mention a distinctive term of the
+ * question, though none of them passed the relevance gate: "Glimmerfax" is in
+ * the handbook, which says nothing about dental insurance. Without this the
+ * model is told nothing relevant was shared, takes the name for one it has
+ * never heard of, and may call it fictional. Whole words, ignoring case; one
+ * entry per file, in candidate order (best first), at most `max`.
+ */
+export function mentionedFiles(
+  terms: string[],
+  candidates: { filename: string; content: string }[],
+  max = MAX_MENTIONED_FILES,
+): Mention[] {
+  const needles = terms
+    .map((t) => ({ term: t, needle: ` ${normalized(t)} ` }))
+    .filter((n) => n.needle.trim());
+  if (needles.length === 0) return [];
+  const byFile = new Map<string, Set<string>>();
+  for (const c of candidates) {
+    const text = ` ${normalized(c.filename)} ${normalized(c.content)} `;
+    const found = needles.filter((n) => text.includes(n.needle));
+    if (found.length === 0) continue;
+    if (!byFile.has(c.filename)) {
+      if (byFile.size >= max) continue;
+      byFile.set(c.filename, new Set());
+    }
+    for (const f of found) byFile.get(c.filename)!.add(f.term);
+  }
+  return [...byFile].map(([filename, t]) => ({ filename, terms: [...t] }));
+}
+
 /** Each chunk once, first occurrence wins. */
 function dedupe<T extends Scored>(hits: T[]): T[] {
   const seen = new Set<string>();

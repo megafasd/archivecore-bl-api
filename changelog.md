@@ -3,6 +3,29 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.2] - 2026-11-29
+
+### Summary
+When nothing passes the relevance gate but the user's files mention the question's names or codes, the model is told so instead of "nothing is relevant".
+
+### Added
+- **`mentions` on the `retrieval` event:** the files (with the terms) that mention a distinctive term of the question although none of their chunks passed the gate (`mentionedFiles` in `relevance.util.ts`, at most 3). Filled only on the content route when no excerpt went in; otherwise empty.
+
+### Changed
+- **The no-excerpt note:** with mentions, the prompt says which files mention which names, that they do not answer the question, that general knowledge is for widely known facts only, and that a name from the files may be private. Without mentions it still says nothing shared is relevant. "What is the Glimmerfax dental insurance provider?" (the handbook names Glimmerfax but not dental insurance) was answered by inventing or dismissing the company 9 times in 10 with qwen3.5:4b; with the note, 0 in 10 in isolation and about 8 in 10 correct end to end. General questions a file happens to mention ("March", "NASA") are still answered.
+
+### Fixed
+N/A
+
+### Deprecated
+N/A
+
+### Removed
+N/A
+
+### Security
+N/A
+
 ## [1.3.1] - 2026-11-29
 
 ### Summary

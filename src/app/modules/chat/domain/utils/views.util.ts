@@ -1,5 +1,6 @@
 import type { Route } from './focus.util';
 import type { InventoryItem } from './prompt-builder.util';
+import type { Mention } from './relevance.util';
 import type { Message } from 'src/app/common-proto/messages/domain_conversation/message/message_entities';
 
 /**
@@ -13,6 +14,11 @@ export interface RetrievalView {
   route: Route;
   /** Inventory route: the items the structured lookup returned. */
   items?: InventoryItem[];
+  /**
+   * No excerpt passed the gate, but these files mention the question's names
+   * or codes; the model was told so instead of "nothing is relevant".
+   */
+  mentions: Mention[];
   query: string;
   /** Cosine cutoff used when the reranker did not score the hits. */
   threshold: number;

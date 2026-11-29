@@ -1,6 +1,8 @@
 import {
   distinctiveTerms,
   fuseHitLists,
+  MAX_MENTIONED_FILES,
+  mentionedFiles,
   selectRelevant,
 } from './relevance.util';
 
@@ -165,5 +167,63 @@ describe('distinctiveTerms', () => {
     expect(
       distinctiveTerms('how many days do Zorblax staff get', 'Zorblax leave'),
     ).toEqual(['Zorblax']);
+  });
+});
+
+describe('mentionedFiles', () => {
+  const handbook = {
+    filename: 'uat-glimmerfax-handbook.md',
+    content: 'The office cat is called Biscotti.',
+  };
+
+  it('finds a term in the file name or the content, whole words, ignoring case', () => {
+    expect(mentionedFiles(['Glimmerfax'], [handbook])).toEqual([
+      { filename: 'uat-glimmerfax-handbook.md', terms: ['Glimmerfax'] },
+    ]);
+    expect(mentionedFiles(['BISCOTTI'], [handbook])).toEqual([
+      { filename: 'uat-glimmerfax-handbook.md', terms: ['BISCOTTI'] },
+    ]);
+    // Part of a word is not a mention.
+    expect(mentionedFiles(['Glimmer'], [handbook])).toEqual([]);
+  });
+
+  it('matches codes across punctuation, as the question wrote them', () => {
+    expect(
+      mentionedFiles(
+        ['INV-55120'],
+        [{ filename: 'bill.pdf', content: 'Invoice INV 55120. Total due.' }],
+      ),
+    ).toEqual([{ filename: 'bill.pdf', terms: ['INV-55120'] }]);
+  });
+
+  it('lists each file once, with every term it holds, best candidate first', () => {
+    expect(
+      mentionedFiles(
+        ['Glimmerfax', 'Biscotti', 'Varga'],
+        [
+          { filename: 'other.txt', content: 'Ottoline Varga' },
+          handbook,
+          { ...handbook, content: 'Glimmerfax security: Varga' },
+          { filename: 'none.txt', content: 'nothing here' },
+        ],
+      ),
+    ).toEqual([
+      { filename: 'other.txt', terms: ['Varga'] },
+      {
+        filename: 'uat-glimmerfax-handbook.md',
+        terms: ['Glimmerfax', 'Biscotti', 'Varga'],
+      },
+    ]);
+  });
+
+  it('stops at the cap, and returns nothing without terms', () => {
+    const files = Array.from({ length: 5 }, (_, i) => ({
+      filename: `f${i}.txt`,
+      content: 'Kessrow',
+    }));
+    expect(mentionedFiles(['Kessrow'], files)).toHaveLength(
+      MAX_MENTIONED_FILES,
+    );
+    expect(mentionedFiles([], [handbook])).toEqual([]);
   });
 });
