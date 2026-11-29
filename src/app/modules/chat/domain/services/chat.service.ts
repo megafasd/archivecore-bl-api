@@ -90,6 +90,7 @@ export class ChatService extends IChatService {
       attachmentsJson: JSON.stringify(attachments),
       promptTokens: 0,
       completionTokens: 0,
+      personality: '',
     });
     if (past.length === 0) {
       const title = text.replace(/\s+/g, ' ').trim().slice(0, 60);
@@ -238,6 +239,8 @@ export class ChatService extends IChatService {
       attachmentsJson: '',
       promptTokens: usage.promptTokens,
       completionTokens: usage.completionTokens,
+      // Saved so the chat keeps showing who wrote it after the user switches.
+      personality,
     });
 
     yield {

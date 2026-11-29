@@ -105,5 +105,7 @@ export function toMessageView(m: Message) {
     promptTokens: m.promptTokens,
     completionTokens: m.completionTokens,
     createdAt: m.createdAt,
+    /** The personality that wrote an answer; 'neutral' for user messages and older rows. */
+    personality: m.personality || 'neutral',
   };
 }

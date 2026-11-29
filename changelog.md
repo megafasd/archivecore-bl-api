@@ -3,6 +3,32 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-11-29
+
+### Summary
+Answers can be written in one of five personalities, and each answer remembers which one wrote it.
+
+### Added
+- **`personality` on POST `/conversations/:id/messages`:** `neutral` (default), `vision`, `edith`, `friday` or `ultron`. A non-neutral personality adds a style block to the system prompt that changes tone only, never facts or citations.
+- **`personality` on messages:** the answer is saved with the personality that wrote it, and the message history returns it (`neutral` for user messages and older answers).
+- **`scripts/ask.mjs --personality=<id>`.**
+
+### Changed
+- **Answer wording:** the system prompt and prompt builder no longer call the user's material a "transcript" or "file", and the low-confidence marker reaches the model as "Accuracy: low confidence".
+- **Submodule:** `common-proto` on v2.1.0.
+
+### Fixed
+N/A
+
+### Deprecated
+N/A
+
+### Removed
+N/A
+
+### Security
+N/A
+
 ## [1.0.0] - 2026-11-29
 
 ### Summary
