@@ -81,7 +81,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ollamaUrl: (env.OLLAMA_URL ?? 'http://localhost:11434').replace(/\/$/, ''),
     embedModel: env.EMBED_MODEL ?? 'qwen3-embedding:0.6b',
     embedDim: num(env.EMBED_DIM, 1024),
-    chatModel: env.CHAT_MODEL ?? 'qwen3.5:9b',
+    chatModel: env.CHAT_MODEL ?? 'qwen3.5:4b',
     numCtx: num(env.OLLAMA_NUM_CTX, 8192),
     keepAlive: env.OLLAMA_KEEP_ALIVE ?? '2m',
 
