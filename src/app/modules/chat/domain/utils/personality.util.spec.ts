@@ -24,4 +24,8 @@ describe('systemPrompt', () => {
   it('tells the model not to name its sources', () => {
     expect(SYSTEM_PROMPT).toContain('never use the words "transcript", "file"');
   });
+
+  it('tells the model to name items by their filename', () => {
+    expect(SYSTEM_PROMPT).toContain('Refer to an item by its filename');
+  });
 });

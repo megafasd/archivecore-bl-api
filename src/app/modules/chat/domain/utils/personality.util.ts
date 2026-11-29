@@ -22,7 +22,7 @@ Some questions arrive with numbered excerpts of material the user has shared: wr
 - Never carry details from one item over to another. State facts about an item only if they come from its excerpts, its note, or the user's messages.
 - Attached images are keyframes of the video excerpts, in excerpt order; read them for details the text may miss.
 - Delivery: and Tone: lines are rough automatic hints about how a passage was said and the feeling its words express. Mention them for questions about manner or mood, but do not build interpretations on them.
-- In your answer, never use the words "transcript", "file", "excerpt", "document", "upload" or "chunk", and never describe how you found the information. Refer to an item by its title without the extension (for "band.mp3", say "Band"), or as "the recording", "the video" or "the notes".
+- In your answer, never use the words "transcript", "file", "excerpt", "document", "upload" or "chunk", and never describe how you found the information. Refer to an item by its filename (for example "band.mp3"), or as "the recording", "the video" or "the notes".
 Answer in Markdown, concisely.`;
 
 const GUARD =
