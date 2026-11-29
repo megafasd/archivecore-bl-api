@@ -170,13 +170,12 @@ describe('ChatService.answer', () => {
       {} as StorageService,
       reranker as unknown as RerankerService,
     );
-    const run = async (signal = new AbortController().signal) => {
+    const run = async (
+      signal = new AbortController().signal,
+      question = 'what is on top of my mind?',
+    ) => {
       const events: AnswerEvent[] = [];
-      for await (const e of service.answer(
-        CONV,
-        'what is on top of my mind?',
-        signal,
-      ))
+      for await (const e of service.answer(CONV, question, signal))
         events.push(e);
       return events;
     };
@@ -222,9 +221,9 @@ describe('ChatService.answer', () => {
     });
   });
 
-  it('without a reranker, keeps a top keyword match under the cosine cutoff', async () => {
+  it('without a reranker, keeps a top keyword match under the cosine cutoff when it holds the asked-for code', async () => {
     const t = setup();
-    const events = await t.run();
+    const events = await t.run(undefined, 'what is HERON-42?');
     const retrieval = events.find((e) => e.event === 'retrieval')!.data;
     expect(retrieval.rerankThreshold).toBeNull();
     expect(retrieval.hits.find((h) => h.chunkId === 'k2')).toMatchObject({
@@ -232,6 +231,16 @@ describe('ChatService.answer', () => {
       reason: 'used',
     });
     expect(retrieval.hits.find((h) => h.chunkId === 'k3')).toMatchObject({
+      keptBy: null,
+      reason: 'below-threshold',
+    });
+  });
+
+  it('without a reranker, does not keep a keyword match on ordinary words alone', async () => {
+    const t = setup();
+    const events = await t.run(undefined, 'what does the codename mean?');
+    const retrieval = events.find((e) => e.event === 'retrieval')!.data;
+    expect(retrieval.hits.find((h) => h.chunkId === 'k2')).toMatchObject({
       keptBy: null,
       reason: 'below-threshold',
     });

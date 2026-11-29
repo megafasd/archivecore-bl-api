@@ -1,6 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { Transport } from '@nestjs/microservices';
-import { redisConnection } from '../configs/redis-config';
+import { REDIS_RETRY, redisConnection } from '../configs/redis-config';
 
 /**
  * Listens on the Redis event bus (document.progress, document.deleted).
@@ -9,7 +9,7 @@ import { redisConnection } from '../configs/redis-config';
 export async function setupMicroservices(app: INestApplication) {
   app.connectMicroservice({
     transport: Transport.REDIS,
-    options: redisConnection(),
+    options: { ...redisConnection(), ...REDIS_RETRY },
   });
   await app.startAllMicroservices();
 }

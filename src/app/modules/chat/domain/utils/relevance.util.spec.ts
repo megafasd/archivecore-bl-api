@@ -1,7 +1,11 @@
-import { fuseHitLists, selectRelevant } from './relevance.util';
+import {
+  distinctiveTerms,
+  fuseHitLists,
+  selectRelevant,
+} from './relevance.util';
 
-const hit = (id: string, similarity: number, textRank = 0) => ({
-  chunk: { id },
+const hit = (id: string, similarity: number, textRank = 0, content = '') => ({
+  chunk: { id, content },
   similarity,
   textRank,
 });
@@ -29,15 +33,37 @@ describe('selectRelevant without a reranker', () => {
     expect(m.keptBy.get('lib-1')).toBe('similarity');
   });
 
-  it('keeps a top full-text match whose embedding is under the cutoff (exact codes)', () => {
+  it('keeps a top full-text match under the cutoff when it holds an exact code from the question', () => {
     const m = selectRelevant(
-      [hit('a', 0.5), hit('code', 0.31, 1), hit('far', 0.2, 9)],
+      [
+        hit('a', 0.5),
+        hit('code', 0.31, 1, 'Ticket ZX-4471 is assigned to Priya.'),
+        hit('far', 0.2, 9, 'Ticket ZX-4471 again.'),
+      ],
       [],
-      opts,
+      { ...opts, keywordTerms: distinctiveTerms('Who owns ZX-4471?') },
     );
     expect(m.relevant.map((h) => h.chunk.id)).toEqual(['a', 'code']);
     expect(m.keptBy.get('code')).toBe('keyword');
-    expect(m.keptBy.has('far')).toBe(false);
+    expect(m.keptBy.has('far')).toBe(false); // ranked too low
+  });
+
+  it('does not keep a top full-text match that shares only ordinary words', () => {
+    // The OR'd keyword query ranks any chunk saying "water" or "sea" first.
+    const question =
+      'What is the boiling point of water at sea level in Celsius?';
+    const m = selectRelevant(
+      [hit('boat', 0.38, 1, 'Two women on a boat at sea, water all around.')],
+      [],
+      { ...opts, keywordTerms: distinctiveTerms(question) },
+    );
+    expect(m.relevant).toEqual([]);
+    expect(m.keptBy.size).toBe(0);
+  });
+
+  it('keeps nothing on full-text rank alone when the question has no distinctive term', () => {
+    const m = selectRelevant([hit('x', 0.2, 1, 'anything')], [], opts);
+    expect(m.relevant).toEqual([]);
   });
 
   it('lists every hit once for the retrieval panel', () => {
@@ -115,5 +141,29 @@ describe('fuseHitLists', () => {
   it('is the identity for a single list', () => {
     const list = [ranked('x', 0.5, 1, 0), ranked('y', 0.4, 2, 0)];
     expect(fuseHitLists([list]).map((h) => h.chunk.id)).toEqual(['x', 'y']);
+  });
+});
+
+describe('distinctiveTerms', () => {
+  it('picks codes, numbers, acronyms and mid-sentence names', () => {
+    expect(
+      distinctiveTerms(
+        'Who owns ZX-4471 at Kessrow Bay, and is HERON on for Q3? Door 7319.',
+      ),
+    ).toEqual(['ZX-4471', 'Kessrow', 'Bay', 'HERON', 'Q3', '7319']);
+  });
+
+  it('skips ordinary words and the capital that starts a sentence', () => {
+    expect(
+      distinctiveTerms(
+        'What is the boiling point of water? Tell me, I wonder.',
+      ),
+    ).toEqual([]);
+  });
+
+  it('collects from several texts once each', () => {
+    expect(
+      distinctiveTerms('how many days do Zorblax staff get', 'Zorblax leave'),
+    ).toEqual(['Zorblax']);
   });
 });

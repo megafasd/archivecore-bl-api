@@ -46,7 +46,11 @@ import {
   withPictures,
 } from '../utils/prompt-builder.util';
 import { applyOverrides, expandWithOverrides } from '../utils/override.util';
-import { fuseHitLists, selectRelevant } from '../utils/relevance.util';
+import {
+  distinctiveTerms,
+  fuseHitLists,
+  selectRelevant,
+} from '../utils/relevance.util';
 import { resolveRoute } from '../utils/route.util';
 import { namedItems } from '../utils/named-items.util';
 import { applyCorrection, isConfident } from '../utils/apply-correction.util';
@@ -224,6 +228,8 @@ export class ChatService extends IChatService {
     const merged = selectRelevant(hits, focusHits, {
       minSimilarity: this.config.minSimilarity,
       keywordKeep: this.config.keywordKeep,
+      // As typed and as rewritten: the rewrite resolves "it" to a name.
+      keywordTerms: distinctiveTerms(text, query),
       rerank,
       rerankMinScore: this.config.rerankMinScore,
       topK: this.config.topK,

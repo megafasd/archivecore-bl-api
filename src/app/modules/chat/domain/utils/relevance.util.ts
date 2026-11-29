@@ -9,12 +9,17 @@ import type { KeptBy } from './views.util';
  *   it at least `rerankMinScore`, best first.
  * - Without them (reranker off or down), it counts when its cosine similarity
  *   clears `minSimilarity`, or when it is among the best `keywordKeep`
- *   full-text matches. That second test keeps exact names, codes and ids,
- *   which full-text search finds but whose embeddings can sit under the cutoff.
+ *   full-text matches *and* contains a distinctive term of the question (a
+ *   code, a number, a name: see distinctiveTerms). That second test keeps
+ *   exact names, codes and ids, which full-text search finds but whose
+ *   embeddings can sit under the cutoff. A full-text rank alone is not
+ *   enough: the keyword query ORs every word, so an unrelated question
+ *   ("boiling point of water at sea level") ranks any chunk that says
+ *   "water" or "sea" first.
  */
 
 export interface Scored {
-  chunk?: { id: string };
+  chunk?: { id: string; content?: string };
   similarity: number;
   /** 1-based rank in the full-text candidates, 0 when not among them. */
   textRank: number;
@@ -23,6 +28,11 @@ export interface Scored {
 export interface RelevanceOptions {
   minSimilarity: number;
   keywordKeep: number;
+  /**
+   * Distinctive terms of the question (distinctiveTerms); a keyword-only hit
+   * must contain one. Empty: no hit is kept on its full-text rank alone.
+   */
+  keywordTerms?: string[];
   /** Cross-encoder scores by chunk id; null when the hits were not reranked. */
   rerank: Map<string, number> | null;
   rerankMinScore: number;
@@ -65,11 +75,20 @@ export function selectRelevant<T extends Scored>(
       }
     }
   } else {
+    const terms = (opts.keywordTerms ?? []).map(normalized).filter(Boolean);
+    const hasTerm = (h: T) => {
+      const text = ` ${normalized(h.chunk?.content ?? '')} `;
+      return terms.some((t) => text.includes(` ${t} `));
+    };
     for (const h of others) {
       if (h.similarity >= opts.minSimilarity) {
         kept.push(h);
         keptBy.set(idOf(h), 'similarity');
-      } else if (h.textRank >= 1 && h.textRank <= opts.keywordKeep) {
+      } else if (
+        h.textRank >= 1 &&
+        h.textRank <= opts.keywordKeep &&
+        hasTerm(h)
+      ) {
         kept.push(h);
         keptBy.set(idOf(h), 'keyword');
       }
@@ -84,6 +103,43 @@ export function selectRelevant<T extends Scored>(
     all: [...focusHits, ...others],
     keptBy,
   };
+}
+
+/** Lowercase words separated by single spaces, for whole-word matching. */
+const normalized = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+/** Capitalized words that are not names, even mid-sentence. */
+const NOT_NAMES = new Set(['i', 'im', 'ive', 'id', 'ok', 'okay']);
+
+/**
+ * Terms specific enough that finding them verbatim in a chunk means
+ * something: anything with a digit (ZX-4471, 7319, Q3), anything with two or
+ * more capitals (HERON, NASA), and a capitalized word that does not start a
+ * sentence (Zorblax, Kessrow). Ordinary words never qualify, whatever their
+ * full-text rank.
+ */
+export function distinctiveTerms(...texts: string[]): string[] {
+  const out = new Set<string>();
+  for (const text of texts) {
+    const tokens = text.split(/\s+/).filter(Boolean);
+    tokens.forEach((raw, i) => {
+      const token = raw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+      if (token.length < 2 || NOT_NAMES.has(token.toLowerCase())) return;
+      const startsSentence = i === 0 || /[.!?:]["')\]]*$/.test(tokens[i - 1]);
+      const capitals = (token.match(/\p{Lu}/gu) ?? []).length;
+      if (
+        /\p{N}/u.test(token) ||
+        capitals >= 2 ||
+        (capitals === 1 && /^\p{Lu}/u.test(token) && !startsSentence)
+      )
+        out.add(token);
+    });
+  }
+  return [...out];
 }
 
 /** Each chunk once, first occurrence wins. */
