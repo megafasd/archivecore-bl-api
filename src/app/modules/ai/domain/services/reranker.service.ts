@@ -8,7 +8,7 @@ interface TeiRerankItem {
 
 /**
  * Cross-encoder reranking through Hugging Face text-embeddings-inference
- * (`POST /rerank`, e.g. BAAI/bge-reranker-v2-m3). A cross-encoder reads the
+ * (`POST /rerank`, e.g. cross-encoder/ms-marco-MiniLM-L-12-v2). A cross-encoder reads the
  * question and each passage together, so its score separates relevant from
  * merely similar passages far better than cosine similarity does.
  *
