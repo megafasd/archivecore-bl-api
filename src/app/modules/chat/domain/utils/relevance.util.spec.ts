@@ -2,6 +2,7 @@ import {
   distinctiveTerms,
   fuseHitLists,
   MAX_MENTIONED_FILES,
+  MENTION_MIN_RERANK,
   mentionedFiles,
   selectRelevant,
 } from './relevance.util';
@@ -230,9 +231,12 @@ describe('distinctiveTerms', () => {
 });
 
 describe('mentionedFiles', () => {
+  // A score the reranker gave: above MENTION_MIN_RERANK unless a test says otherwise.
+  const SCORE = 0.01;
   const handbook = {
     filename: 'uat-glimmerfax-handbook.md',
     content: 'The office cat is called Biscotti.',
+    score: SCORE,
   };
 
   it('finds a term in the file name or the content, whole words, ignoring case', () => {
@@ -250,7 +254,13 @@ describe('mentionedFiles', () => {
     expect(
       mentionedFiles(
         ['INV-55120'],
-        [{ filename: 'bill.pdf', content: 'Invoice INV 55120. Total due.' }],
+        [
+          {
+            filename: 'bill.pdf',
+            content: 'Invoice INV 55120. Total due.',
+            score: SCORE,
+          },
+        ],
       ),
     ).toEqual([{ filename: 'bill.pdf', terms: ['INV-55120'] }]);
   });
@@ -260,10 +270,10 @@ describe('mentionedFiles', () => {
       mentionedFiles(
         ['Glimmerfax', 'Biscotti', 'Varga'],
         [
-          { filename: 'other.txt', content: 'Ottoline Varga' },
+          { filename: 'other.txt', content: 'Ottoline Varga', score: SCORE },
           handbook,
           { ...handbook, content: 'Glimmerfax security: Varga' },
-          { filename: 'none.txt', content: 'nothing here' },
+          { filename: 'none.txt', content: 'nothing here', score: SCORE },
         ],
       ),
     ).toEqual([
@@ -279,10 +289,55 @@ describe('mentionedFiles', () => {
     const files = Array.from({ length: 5 }, (_, i) => ({
       filename: `f${i}.txt`,
       content: 'Kessrow',
+      score: SCORE,
     }));
     expect(mentionedFiles(['Kessrow'], files)).toHaveLength(
       MAX_MENTIONED_FILES,
     );
     expect(mentionedFiles([], [handbook])).toEqual([]);
+  });
+
+  it('needs the reranker to find the chunk relevant: a name held in passing is no mention', () => {
+    const statement = {
+      filename: 'Velora Oct SOA.pdf',
+      content:
+        'BLOCK 4 LOT 9 RIVERSIDE HEIGHTS MUNTINLUPA CITY METRO MANILA PHILIPPINES',
+    };
+    // The cheese question scored the statement 0.000028.
+    expect(
+      mentionedFiles(['Philippines'], [{ ...statement, score: 0.000028 }]),
+    ).toEqual([]);
+    expect(
+      mentionedFiles(
+        ['Philippines'],
+        [{ ...statement, score: MENTION_MIN_RERANK - 1e-9 }],
+      ),
+    ).toEqual([]);
+    expect(
+      mentionedFiles(
+        ['Philippines'],
+        [{ ...statement, score: MENTION_MIN_RERANK }],
+      ),
+    ).toEqual([{ filename: 'Velora Oct SOA.pdf', terms: ['Philippines'] }]);
+  });
+
+  it('counts nothing without a score (reranker off or down), even a name in the file name', () => {
+    expect(
+      mentionedFiles(['Glimmerfax'], [{ ...handbook, score: null }]),
+    ).toEqual([]);
+  });
+
+  it('keeps a file whose other chunk has the evidence', () => {
+    expect(
+      mentionedFiles(
+        ['Glimmerfax'],
+        [
+          { ...handbook, score: 0.00001 },
+          { ...handbook, content: 'Glimmerfax dental cover', score: 0.0078 },
+        ],
+      ),
+    ).toEqual([
+      { filename: 'uat-glimmerfax-handbook.md', terms: ['Glimmerfax'] },
+    ]);
   });
 });

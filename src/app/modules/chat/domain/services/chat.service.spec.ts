@@ -328,6 +328,39 @@ describe('ChatService.answer', () => {
     expect(t.prompt()).not.toContain(NO_CONTEXT_NOTE);
   });
 
+  it('a name held in passing (reranker score below the floor) is no mention', async () => {
+    // "Heron" is in the chunk, but the reranker found it irrelevant (an address line).
+    const t = setup({ rerank: [0.00001, 0.00001, 0.00001] });
+    const events = await t.run(
+      new AbortController().signal,
+      'Who leads the Heron project?',
+    );
+    expect(events.find((e) => e.event === 'retrieval')!.data.mentions).toEqual(
+      [],
+    );
+    expect(t.prompt()).toContain(NO_CONTEXT_NOTE);
+    expect(t.prompt()).not.toContain('Of the user’s files');
+  });
+
+  it('with the reranker off there is no evidence, so no mention', async () => {
+    // Reranker enabled but unavailable (no scores): the cutoffs decide, and
+    // this hit (similarity 0.2, no keyword rank) passes none of them.
+    const t = setup({
+      rerank: null,
+      search: jest
+        .fn()
+        .mockResolvedValue([chunkHit('k9', 'The Heron wing is closed.', 0.2)]),
+    });
+    const events = await t.run(
+      new AbortController().signal,
+      'Who leads the Heron project?',
+    );
+    const retrieval = events.find((e) => e.event === 'retrieval')!.data;
+    expect(retrieval.hits.every((h) => h.n === null)).toBe(true);
+    expect(retrieval.mentions).toEqual([]);
+    expect(t.prompt()).toContain(NO_CONTEXT_NOTE);
+  });
+
   it('with no excerpt and no mention, keeps "nothing is relevant"', async () => {
     const t = setup({ rerank: [0.01, 0.01, 0.01] });
     const events = await t.run(

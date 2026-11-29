@@ -3,6 +3,29 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.8] - 2026-11-30
+
+### Summary
+A file counts as mentioning a name only when the reranker finds the passage relevant: no more "your files mention it" for a name a file holds in passing.
+
+### Added
+N/A
+
+### Changed
+N/A
+
+### Fixed
+- **False mention notes:** asked about cheese "in the Philippines", the chat was told the user's card statement mentions the Philippines (its billing address) and answered "you couldn't find specific data on this in your provided files… ask me about Velora Oct SOA.pdf". `mentionedFiles` now counts a chunk only when its reranker score is at least `MENTION_MIN_RERANK` (6e-4), and nothing without scores (reranker off or down). Measured: private names 0.0010–1.0 (kept), names in passing 0.000015–0.00038 (dropped); a cosine floor was tried and does not separate them. The change only removes notes: otherwise the existing "nothing relevant" note is used, as before.
+
+### Deprecated
+N/A
+
+### Removed
+N/A
+
+### Security
+N/A
+
 ## [1.3.7] - 2026-11-29
 
 ### Summary

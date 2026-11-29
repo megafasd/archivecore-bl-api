@@ -319,6 +319,8 @@ export class ChatService extends IChatService {
                 h.chunk!.content,
                 overridesOf.get(h.chunk!.id) ?? [],
               ).content,
+              // The reranker's evidence; none (off or down) means no mention.
+              score: rerank?.get(h.chunk!.id) ?? null,
             })),
           )
         : [];

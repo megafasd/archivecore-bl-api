@@ -163,6 +163,25 @@ export function distinctiveTerms(...texts: string[]): string[] {
 /** Files listed in the no-excerpt note, at most. */
 export const MAX_MENTIONED_FILES = 3;
 
+/**
+ * Reranker score a chunk holding the term needs before its file counts as
+ * mentioning it. A card statement holds everyday names in passing (its
+ * address: "MUNTINLUPA … PHILIPPINES"; merchants: Lazada, Grab, Unilever), and
+ * without this a question about cheese "in the Philippines" was told the
+ * statement mentions the Philippines. Cross-encoder scores (File: line +
+ * passage), 2026-11-30:
+ *   private names, should mention: Glimmerfax 0.0019-0.88, Pelican 0.057-1.0,
+ *     Delphine Osei 0.13-0.97, Tullymore (one sentence of a long chunk)
+ *     0.0010-0.036
+ *   in passing, should not: Kesong Puti 0.000015, Philippines cheese 0.000028,
+ *     Alabang Sunday 0.000079, Muntinlupa Sunday 0.00038; Unilever, Popeyes,
+ *     Grab, Shopee, Nestle, the Philippine capital 0.00002-0.0004
+ * The cut sits between 0.00038 and 0.0010. Still above it (accepted, the
+ * answers stay right): Lazada 0.045, NASA 0.010, Manila 0.0021. A cosine floor
+ * was tried first and does not separate (Delphine Osei 0.404, Alabang 0.533).
+ */
+export const MENTION_MIN_RERANK = 6e-4;
+
 /** A file that mentions a distinctive term of the question. */
 export interface Mention {
   filename: string;
@@ -177,10 +196,14 @@ export interface Mention {
  * model is told nothing relevant was shared, takes the name for one it has
  * never heard of, and may call it fictional. Whole words, ignoring case; one
  * entry per file, in candidate order (best first), at most `max`.
+ *
+ * Only a chunk the reranker scored at least MENTION_MIN_RERANK counts: a name
+ * a file holds in passing is not what the file is about. Without a score (the
+ * reranker off or down) nothing counts, so no file is claimed to mention it.
  */
 export function mentionedFiles(
   terms: string[],
-  candidates: { filename: string; content: string }[],
+  candidates: { filename: string; content: string; score: number | null }[],
   max = MAX_MENTIONED_FILES,
 ): Mention[] {
   const needles = terms
@@ -189,6 +212,7 @@ export function mentionedFiles(
   if (needles.length === 0) return [];
   const byFile = new Map<string, Set<string>>();
   for (const c of candidates) {
+    if (c.score === null || c.score < MENTION_MIN_RERANK) continue;
     const text = ` ${normalized(c.filename)} ${normalized(c.content)} `;
     const found = needles.filter((n) => text.includes(n.needle));
     if (found.length === 0) continue;
