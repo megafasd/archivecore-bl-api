@@ -34,4 +34,9 @@ describe('systemPrompt', () => {
   it('tells the model to name items by their filename', () => {
     expect(SYSTEM_PROMPT).toContain('Refer to an item by its filename');
   });
+
+  it('tells the model it cannot judge the sound of a voice', () => {
+    expect(SYSTEM_PROMPT).toContain('You never hear audio');
+    expect(SYSTEM_PROMPT).toContain('human or synthetic');
+  });
 });

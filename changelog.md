@@ -3,6 +3,29 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] - 2026-11-29
+
+### Summary
+The assistant says it cannot tell when asked about the sound of a voice, instead of guessing.
+
+### Added
+N/A
+
+### Changed
+N/A
+
+### Fixed
+- **Voice questions:** the system prompt now states that the model only has the words and the Delivery/Tone hints, never the audio. Asked whether a voice is human or synthetic, who is speaking, or their gender, age, accent or vocal emotion, it says it cannot tell, unless the excerpts or the user state it. Before, it guessed (for example, calling a text-to-speech recording human).
+
+### Deprecated
+N/A
+
+### Removed
+N/A
+
+### Security
+N/A
+
 ## [1.1.0] - 2026-11-29
 
 ### Summary
