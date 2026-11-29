@@ -1,0 +1,142 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import {
+  LoudnessSample,
+  parseLoudness,
+} from 'src/app/modules/ingestion/domain/utils/delivery.util';
+import {
+  parseSceneScores,
+  pickCuts,
+} from 'src/app/modules/ingestion/domain/utils/video-scenes.util';
+
+const exec = promisify(execFile);
+const MAX_BUFFER = 64 * 1024 * 1024;
+
+/** Runs ffmpeg (installed in the Business Layer image) and surfaces its stderr on failure. */
+export async function ffmpeg(args: string[]): Promise<string> {
+  try {
+    const { stderr } = await exec(
+      'ffmpeg',
+      ['-hide_banner', '-nostdin', '-y', ...args],
+      {
+        maxBuffer: MAX_BUFFER,
+      },
+    );
+    return stderr;
+  } catch (e) {
+    const err = e as { code?: string; stderr?: string; message: string };
+    if (err.code === 'ENOENT')
+      throw new Error(
+        'ffmpeg is not installed (it ships in the business-layer Docker image)',
+      );
+    throw new Error(
+      `ffmpeg failed: ${(err.stderr ?? err.message).split('\n').slice(-4).join(' ')}`,
+    );
+  }
+}
+
+export async function probeDurationMs(path: string): Promise<number> {
+  const { stdout } = await exec('ffprobe', [
+    '-v',
+    'error',
+    '-show_entries',
+    'format=duration',
+    '-of',
+    'default=noprint_wrappers=1:nokey=1',
+    path,
+  ]);
+  const seconds = Number(stdout.trim());
+  return Number.isFinite(seconds) ? Math.round(seconds * 1000) : 0;
+}
+
+/** True when the file has at least one audio stream (screen recordings often have none). */
+export async function hasAudio(path: string): Promise<boolean> {
+  const { stdout } = await exec('ffprobe', [
+    '-v',
+    'error',
+    '-select_streams',
+    'a',
+    '-show_entries',
+    'stream=index',
+    '-of',
+    'csv=p=0',
+    path,
+  ]);
+  return stdout.trim().length > 0;
+}
+
+/** Whisper's native input: 16 kHz mono 16-bit PCM. */
+export function extractSpeechAudio(input: string, outputWav: string) {
+  return ffmpeg([
+    '-i',
+    input,
+    '-vn',
+    '-ac',
+    '1',
+    '-ar',
+    '16000',
+    '-c:a',
+    'pcm_s16le',
+    outputWav,
+  ]);
+}
+
+/**
+ * Scene cut timestamps from ffmpeg's per-frame scene score. Frames are sampled
+ * at 5 fps and 320 px wide, which keeps hard cuts and is fast to decode.
+ */
+export async function detectSceneCuts(
+  input: string,
+  threshold: number,
+): Promise<number[]> {
+  const log = await ffmpeg([
+    '-i',
+    input,
+    '-an',
+    '-vf',
+    "fps=5,scale=320:-2,select='gte(scene,0)',metadata=print:key=lavfi.scene_score",
+    '-f',
+    'null',
+    '-',
+  ]);
+  return pickCuts(parseSceneScores(log), threshold);
+}
+
+/** Grabs one frame as a JPEG, scaled so the vision model gets a sensible size. */
+export function extractFrame(
+  input: string,
+  atMs: number,
+  outputJpg: string,
+  width = 768,
+) {
+  return ffmpeg([
+    '-ss',
+    (atMs / 1000).toFixed(3),
+    '-i',
+    input,
+    '-frames:v',
+    '1',
+    '-vf',
+    `scale='min(${width},iw)':-2`,
+    '-q:v',
+    '3',
+    outputJpg,
+  ]);
+}
+
+/**
+ * RMS loudness of each second of a 16 kHz WAV (16000 samples per measurement),
+ * in dBFS. Input for the "louder / quieter than usual" delivery notes.
+ */
+export async function measureLoudness(wav: string): Promise<LoudnessSample[]> {
+  const log = await ffmpeg([
+    '-i',
+    wav,
+    '-af',
+    'asetnsamples=16000,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level',
+    '-f',
+    'null',
+    '-',
+  ]);
+  return parseLoudness(log);
+}

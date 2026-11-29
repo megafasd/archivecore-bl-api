@@ -1,117 +1,142 @@
-# business-layer
+# rag-bl-api (business layer)
 
-The orchestration microservices of the RAG chatbot: a Nest monorepo with three apps. None of them touches a database; all data goes to the service layer over gRPC.
+The orchestration layer of the RAG chatbot: one NestJS app. It never touches a database; all data goes to the service layer over gRPC. The structure and naming follow a reference business-layer layout (`reference-bl-api`).
 
 ```
-Flutter web ──HTTP/SSE──▶ api-gateway ──gRPC stream──▶ chat-service ──▶ Ollama
-                              │ BullMQ (Redis)              │
-                              ▼                             │
-                        ingestion-worker ──▶ Ollama, Whisper, ffmpeg
-                              │ gRPC                        │ gRPC
-                              ▼                             ▼
-                 knowledge-service, conversation-service (../service-layer)
+Flutter web ──HTTP/SSE──▶ business-layer ──gRPC──▶ service-layer ──▶ Postgres (pgvector)
+                           │  chat module ──────────▶ Ollama
+                           │  ingestion module ─────▶ Ollama, Whisper, ffmpeg
+                           └─ BullMQ queue + events ─▶ Redis
 ```
 
-| App | Port | Does |
-|---|---|---|
-| [`api-gateway`](apps/api-gateway/src) | 3000 (HTTP) | The public API below. Saves uploads to the shared volume and queues them; relays chat and ingestion progress as SSE; serves media and keyframes; aggregates `/health` |
-| [`ingestion-worker`](apps/ingestion-worker/src) | none | Consumes the BullMQ `ingest` queue, one job at a time (one GPU): extract, transcribe, caption, chunk, embed, store |
-| [`chat-service`](apps/chat-service/src) | 50053 (gRPC) | The RAG loop; `ChatService.Answer` streams retrieval, tokens and the saved message |
+What used to be three apps (`api-gateway`, `chat-service`, `ingestion-worker`) is now three modules of this app:
+- **HTTP:** the REST controllers.
+- **chat:** runs in-process, with no gRPC server. The BL serves REST only.
+- **ingestion:** a BullMQ processor in the same process.
 
-Shared libraries:
+## Layout
 
-| Library | Contents |
-|---|---|
-| [`libs/common`](libs/common/src) | Config, gRPC clients for each service, the Redis event bus, the queue definition, storage paths, token counting |
-| [`libs/ai`](libs/ai/src) | Ollama (embeddings, chat, vision captions), Whisper, ffmpeg |
-| [`libs/ingestion`](libs/ingestion/src) | Text extraction, chunkers, video scene planning |
-| [`libs/chat`](libs/chat/src) | Prompt building with a token budget; the view models sent to the browser |
-| [`common-proto`](../common-proto) (submodule) | The gRPC contracts and their generated types, imported as `@app/contracts/<name>` |
+```
+src/app/
+  main.ts, tracing.ts, app.module.ts
+  common/                 # bootstrap (globals, swagger, microservices), configs, constants, filters, services, utils
+  common-proto/           # git submodule: proto/ + generated messages/
+  modules/
+    health/               # GET /health: every dependency
+    document/             # uploads, list/get/note/delete, SSE progress, /media
+    chunk/                # chunk corrections, /frames
+    conversation/         # conversations, history, attachments
+    chat/                 # the RAG loop + POST /conversations/:id/messages (SSE)
+    ingestion/            # BullMQ processor: extract, transcribe, caption, chunk, embed, store
+    ai/                   # Ollama and Whisper clients, ffmpeg helpers
+test/                     # HTTP e2e (jest-e2e.json)
+```
 
-## Endpoints (api-gateway)
+Every feature module has the same shape:
+
+```
+<feature>/
+  <feature>.module.ts               # { provide: I<Entity>Service, useClass: <Entity>Service }, its gRPC client
+  domain/
+    controllers/<entity>.controller.ts   # @Controller({ path: '<kebab>', version: '1' }), Swagger-documented, injects I<Entity>Service
+    services/<entity>.service.ts         # extends I<Entity>Service; gRPC calls via grpcCall() -> handleGrpcError
+    interfaces/<entity>-service.interface.ts   # abstract class used as the DI token
+    dto/<verb>-<entity>.dto.ts           # HTTP-only, class-validator + @nestjs/swagger
+    utils/<name>.util.ts(+.spec.ts)
+```
+
+### Conventions
+
+- **gRPC clients** are registered per feature module with `ClientsModule.registerAsync`. Their tokens are `KNOWLEDGE_GRPC_SERVICE` and `CONVERSATION_GRPC_SERVICE`, and their URLs come from `KNOWLEDGE_SERVICE_URL` and `CONVERSATION_SERVICE_URL`.
+- **Errors:** service-layer errors become HTTP errors in `handleGrpcError`: NOT_FOUND → 404, INVALID_ARGUMENT → 400, ALREADY_EXISTS → 409, UNAVAILABLE → 503.
+- **Paging:** list RPCs are paged (`limit` ≤ 100). The services read every page (`collectAllPages`), so the REST lists stay complete.
+- **Imports** are absolute from the repo root (`src/app/...`) across modules, and relative inside a module.
+
+## Endpoints
+
+All routes are under `/{API_PREFIX}/v1` (default `/rag/v1`). Swagger UI is at `/{API_PREFIX}/api`, and the spec at `/{API_PREFIX}/api-json`.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/health` | Every service: knowledge, conversation, chat (with Ollama), ingestion workers and queue, Whisper |
+| GET | `/health` | Every dependency: service layer (both domains), Ollama, ingestion worker and queue, Whisper |
 | POST | `/documents` | Upload to the shared library (multipart `file`) |
-| GET | `/documents` | List library documents |
+| GET | `/documents?scope=library` | List documents |
 | GET | `/documents/:id` | One document with its pipeline status |
-| PATCH | `/documents/:id` | `{ "note": "…" }`: what the user knows about the file (artist, speaker, a correction), max 500 characters |
-| PATCH | `/chunks/:id` | `{ "content": "…" }`: correct a chunk's text; it is re-embedded and marked edited |
-| POST | `/chunks/:id/replace` | `{ "before": "…", "after": "…" }`: apply a correction confirmed in chat to the chunk's current text (every occurrence); 409 if `before` is no longer there |
+| PATCH | `/documents/:id` | `{ "note": "…" }`: what the user knows about the file, max 500 characters |
 | GET | `/documents/:id/chunks` | Chunk inspector: text, token count, timestamps, first embedding values |
 | GET | `/documents/:id/events` | SSE: pipeline stage changes until `ready` or `failed` |
-| DELETE | `/documents/:id` | Delete a document; its files are removed through `document.deleted` |
+| DELETE | `/documents/:id` | Delete a document; its files go through `document.deleted` |
+| PATCH | `/chunks/:id` | `{ "content": "…" }`: correct a chunk's text; it is re-embedded and marked edited |
+| POST | `/chunks/:id/replace` | `{ "before": "…", "after": "…" }`: apply a correction confirmed in chat; 409 if `before` is gone |
 | GET | `/media/:id` | Original file, Range-enabled for audio/video seeking |
 | GET | `/frames/:chunkId` | Keyframe image of a video chunk |
 | POST/GET | `/conversations` | Create / list conversations |
 | GET/DELETE | `/conversations/:id` | Get / delete (messages go with it; attachments through `conversation.deleted`) |
 | GET | `/conversations/:id/messages` | History with citations and token usage |
-| POST | `/conversations/:id/messages` | `{ "content": "…", "attachmentIds": [...] }`: send a message (with the chat files sent along); the answer streams back as SSE |
+| POST | `/conversations/:id/messages` | `{ "content": "…", "attachmentIds": [...] }`: send a message; the answer streams back as SSE |
 | GET/POST | `/conversations/:id/attachments` | Files searchable only inside this conversation |
+
+Validation errors are 400 responses with a single `message` string.
 
 ### Chat stream
 
-`POST /conversations/:id/messages` with `{"content": "..."}` returns `text/event-stream`:
+`POST /conversations/:id/messages` returns `text/event-stream` with these events:
 
-1. `correction` (only when the message corrects a transcript or states a fact about a file): proposed edits `{chunkId, filename, startMs, endMs, before, after, context, occurrences}` and an optional note. Nothing is saved until the user confirms (`POST /chunks/:id/replace`, `PATCH /documents/:id`)
-2. `retrieval`: the search query used, every hit with cosine similarity, vector/full-text rank and RRF score, and whether it went into the prompt (`used`, `below-threshold`, `over-budget`)
-3. `token`: answer text deltas
-4. `done`: the saved message with citations, plus Ollama's real `promptTokens` / `completionTokens` and our estimate
-5. `error`: if anything fails mid-stream
+1. **`correction`:** sent only when the message corrects a transcript or states a fact about a file. It carries proposed edits and an optional note. Nothing is saved until the user confirms (`POST /chunks/:id/replace`, `PATCH /documents/:id`).
+2. **`retrieval`:** the search query used, and every hit with its cosine similarity, vector/full-text rank, RRF score, and whether it went into the prompt (`used`, `below-threshold`, `over-budget`).
+3. **`token`:** answer text deltas.
+4. **`done`:** the saved message with its citations, plus Ollama's real `promptTokens` / `completionTokens` and our estimate.
+5. **`error`:** sent if anything fails mid-stream.
 
-Each event is one message of the `ChatService.Answer` gRPC stream ([`chat.proto`](common-proto/proto/chat.proto)). Closing the HTTP request cancels the gRPC call, and chat-service aborts generation.
+Closing the HTTP request aborts generation.
 
 ## Messaging
 
 | Name | Kind | Direction |
 |---|---|---|
-| `ingest` | BullMQ queue (key prefix `rag`) | api-gateway → ingestion-worker; durable, survives worker restarts |
-| `document.progress` | Redis event | ingestion-worker → api-gateway (SSE) |
-| `document.deleted` | Redis event | knowledge-service → api-gateway (remove files), ingestion-worker (cancel) |
+| `ingest` | BullMQ queue (key prefix `rag`) | document module → ingestion module; durable across restarts |
+| `document.progress` | Redis event | ingestion module → document module (SSE) |
+| `document.deleted` | Redis event | service layer → document module (remove files), ingestion module (cancel) |
 
 ## How it works
 
-**Ingestion** ([ingestion.pipeline.ts](apps/ingestion-worker/src/ingestion.pipeline.ts)):
+**Ingestion** ([ingestion-pipeline.service.ts](src/app/modules/ingestion/domain/services/ingestion-pipeline.service.ts)):
 
-- Text (`.txt`, `.md`, `.pdf`): extract, then [recursive token-aware chunking](libs/ingestion/src/chunker.ts) to about 400 tokens with 60 tokens of overlap, embed, store.
-- Audio: ffmpeg to 16 kHz mono, Whisper with segment timestamps, then [segments packed into windows](libs/ingestion/src/segment-chunker.ts) of at most 400 tokens and 30 seconds.
-- Video: [scene-change keyframes](libs/ingestion/src/video-scenes.ts) (adaptive threshold, at least one per 30 s, at most 40), Whisper on the audio track, a vision caption per keyframe including on-screen text, then one `Speech: … / Delivery: … / Tone: … / On screen: …` chunk per scene with its time range and keyframe.
-- Audio and video chunks get up to two extra lines, only when something stands out (status `analyzing` while tone runs):
-  - `Delivery:` from [delivery.ts](libs/ingestion/src/delivery.ts): speaking rate and pauses from Whisper's word timestamps, loudness from ffmpeg (one RMS value per second), each compared with the recording's own median. Thresholds are constants at the top of the file.
-  - `Tone:` from `OllamaService.tone()`: sentiment and one emotion from the transcript text, using Ollama structured output. One short call per chunk with at least 8 words.
-  - Switch either off with `DELIVERY_ENABLED=false` / `SENTIMENT_ENABLED=false`. `WHISPER_PROMPT` lists names and jargon to spell right (sent as `prompt` and `hotwords`).
-  - Guards for generic files (constants in `delivery.ts`): no Delivery line when talk is under half of a chunk's audible time (`MIN_SPEECH_COVERAGE`, `SPEECH_GAP_MS`); gaps that span a video scene cut are not pauses (`CUT_TOLERANCE_MS`); files under 60 words per minute get none (`MIN_WORDS_PER_MINUTE`). See `../infra/README.md` for what they cannot catch (several speakers, songs).
-- Before any of this, [hallucination.ts](libs/ingestion/src/hallucination.ts) drops segments Whisper invented over noise or music (looping text, a sentence repeated segment after segment, segments timed after the end) together with their own words, for every audio and video file. `WHISPER_FILTER_HALLUCINATIONS=false` turns it off.
+- **Text** (`.txt`, `.md`, `.pdf`): extract the text, apply [recursive token-aware chunking](src/app/modules/ingestion/domain/utils/chunker.util.ts) to about 400 tokens with 60 tokens of overlap, then embed and store.
+- **Audio:** ffmpeg converts it to 16 kHz mono and Whisper transcribes it with segment timestamps. The [segments are packed into windows](src/app/modules/ingestion/domain/utils/segment-chunker.util.ts) of at most 400 tokens and 30 seconds.
+- **Video:**
+  - [scene-change keyframes](src/app/modules/ingestion/domain/utils/video-scenes.util.ts)
+  - Whisper on the audio track
+  - a vision caption per keyframe
+  - then one `Speech / Delivery / Tone / On screen` chunk per scene
+- **Extra lines on audio and video chunks:** a `Delivery:` line ([delivery.util.ts](src/app/modules/ingestion/domain/utils/delivery.util.ts)) and a `Tone:` line (`OllamaService.tone()`), added only when something stands out.
+- **Whisper hallucinations:** [hallucination.util.ts](src/app/modules/ingestion/domain/utils/hallucination.util.ts) drops segments Whisper invented over noise or music.
 
-**Chat** ([chat.service.ts](apps/chat-service/src/chat.service.ts)):
-
+**Chat** ([chat.service.ts](src/app/modules/chat/domain/services/chat.service.ts)) runs these steps:
 1. Condense follow-ups into a standalone query.
-2. Embed it with a query instruction (qwen3-embedding is instruction-aware; documents are embedded without one).
-3. Hybrid search in knowledge-service: library plus this conversation's attachments.
-4. Drop hits under `RAG_MIN_SIMILARITY`; if none remain, the model answers without context.
-5. [Build the prompt within a token budget](libs/chat/src/prompt-builder.ts): `num_ctx` minus room for the answer, with a share reserved for history. Keyframes of the best video hits are attached as images.
-6. Stream from Ollama and persist the answer in conversation-service with citations and real token counts.
-
-**Tokens**: `gpt-tokenizer` gives approximate counts for chunk sizing and budgeting (Ollama has no tokenize endpoint). The real counts come from Ollama's `prompt_eval_count` and `eval_count`.
+2. Embed it.
+3. Run hybrid search in the service layer.
+4. Drop hits under `RAG_MIN_SIMILARITY`.
+5. [Build the prompt within a token budget](src/app/modules/chat/domain/utils/prompt-builder.util.ts).
+6. Stream from Ollama.
+7. Persist the answer with its citations.
 
 ## Run locally
 
-The service layer, Redis, Ollama and Whisper must be running (see `../infra`). ffmpeg is only in the ingestion-worker Docker image, so run audio and video through compose.
+The service layer, Redis, Ollama and Whisper must be running (see `../infra`). Audio and video ingestion needs `ffmpeg` on the PATH; the Docker image includes it.
 
 ```
 git -c protocol.file.allow=always submodule update --init   # the contracts; the flag is needed while the URL is a local path
 cp .env.example .env
 npm install
 npm run build
-npm run start:chat-service        # each in its own shell
-npm run start:ingestion-worker
-npm run start:api-gateway
-npm test                          # chunkers, scene planning, prompt budget
-node scripts/e2e.mjs <library-file> <attachment-file>
+npm run start:prod              # or: npm run start:dev
+npm test                        # unit tests
+npm run test:e2e                # HTTP contract (no external services needed)
+node scripts/e2e.mjs <library-file> <attachment-file>   # against a running stack
 node scripts/ask.mjs "question" ...
 ```
 
-Docker: one image per app, `docker build --build-arg APP=api-gateway .`
+To build the Docker image: `docker build .`
 
-All three contracts (`knowledge.proto`, `conversation.proto` and the internal `chat.proto`) live in [`common-proto`](../common-proto), a git submodule at `common-proto/`; this repo runs no protoc. To change one, edit and tag it in `common-proto` (see its README), then bump the submodule here: `cd common-proto && git fetch && git checkout <tag>`, and commit the new pointer.
+The contracts live in [`common-proto`](../common-proto), a git submodule at `src/app/common-proto/`; this repo runs no protoc. To change one, edit and tag it in `common-proto` (see its README). Then bump the submodule here: `cd src/app/common-proto && git fetch && git checkout <tag>`, and commit the new pointer.

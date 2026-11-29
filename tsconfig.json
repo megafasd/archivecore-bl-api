@@ -15,15 +15,7 @@
     "outDir": "./dist",
     "baseUrl": "./",
     "paths": {
-      "@app/common": ["libs/common/src"],
-      "@app/common/*": ["libs/common/src/*"],
-      "@app/ai": ["libs/ai/src"],
-      "@app/ai/*": ["libs/ai/src/*"],
-      "@app/ingestion": ["libs/ingestion/src"],
-      "@app/ingestion/*": ["libs/ingestion/src/*"],
-      "@app/chat": ["libs/chat/src"],
-      "@app/chat/*": ["libs/chat/src/*"],
-      "@app/contracts/*": ["common-proto/ts/*"]
+      "src/*": ["src/*"]
     },
     "incremental": false,
     "skipLibCheck": true,

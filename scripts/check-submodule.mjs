@@ -3,9 +3,9 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
-if (!existsSync(join(root, 'common-proto', 'ts')) || !existsSync(join(root, 'common-proto', 'proto'))) {
+if (!existsSync(join(root, 'src', 'app', 'common-proto', 'messages')) || !existsSync(join(root, 'src', 'app', 'common-proto', 'proto'))) {
   console.error(
-    'common-proto is missing: the gRPC contracts are a git submodule. Run\n' +
+    'src/app/common-proto is missing: the gRPC contracts are a git submodule. Run\n' +
       '  git -c protocol.file.allow=always submodule update --init\n' +
       '(the flag is needed while the submodule URL is a local path).',
   );

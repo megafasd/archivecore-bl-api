@@ -1,6 +1,6 @@
 // Asks questions in a fresh conversation and prints retrieval, answer, citations and tokens.
 //   node scripts/ask.mjs "question 1" "question 2" ...
-const base = process.env.API ?? 'http://localhost:3000';
+const base = process.env.API ?? 'http://localhost:3000/rag/v1';
 const conv = await (await fetch(`${base}/conversations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json();
 
 const fmt = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;

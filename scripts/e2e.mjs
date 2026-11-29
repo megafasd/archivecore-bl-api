@@ -1,12 +1,12 @@
 // End-to-end checks against a running stack (Business Layer -> Service Layer -> Postgres, Ollama).
-//   node scripts/e2e.mjs <library-file> <attachment-file> [base-url]
+//   node scripts/e2e.mjs <library-file> <attachment-file> [base-url, default http://localhost:3000/rag/v1]
 // The library file must contain the answer to LIBRARY_Q, the attachment the answer to ATTACH_Q.
 // Override the questions and expected substrings with env vars.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 
-const [libraryFile, attachmentFile, base = 'http://localhost:3000'] = process.argv.slice(2);
+const [libraryFile, attachmentFile, base = 'http://localhost:3000/rag/v1'] = process.argv.slice(2);
 const LIBRARY_Q = process.env.LIBRARY_Q ?? 'How many days of paid annual leave do Zorblax employees get?';
 const LIBRARY_A = process.env.LIBRARY_A ?? '27';
 const ATTACH_Q = process.env.ATTACH_Q ?? 'What is the codename of the Q3 launch?';

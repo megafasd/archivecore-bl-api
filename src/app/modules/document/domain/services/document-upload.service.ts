@@ -1,0 +1,74 @@
+import {
+  BadRequestException,
+  Injectable,
+  UnsupportedMediaTypeException,
+} from '@nestjs/common';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
+import { rm } from 'node:fs/promises';
+import { Document } from 'src/app/common-proto/messages/domain_knowledge/document/document_entities';
+import {
+  INGEST_QUEUE,
+  IngestJob,
+} from 'src/app/common/constants/queue.constants';
+import { StorageService } from 'src/app/common/services/storage.service';
+import {
+  detectModality,
+  SUPPORTED_EXTENSIONS,
+} from 'src/app/modules/ingestion/domain/utils/modality.util';
+import { IDocumentService } from '../interfaces/document-service.interface';
+import {
+  IDocumentUploadService,
+  UploadTarget,
+} from '../interfaces/document-upload-service.interface';
+
+@Injectable()
+export class DocumentUploadService extends IDocumentUploadService {
+  constructor(
+    private readonly documentService: IDocumentService,
+    private readonly storage: StorageService,
+    @InjectQueue(INGEST_QUEUE) private readonly queue: Queue<IngestJob>,
+  ) {
+    super();
+  }
+
+  async upload(
+    file: Express.Multer.File | undefined,
+    target: UploadTarget,
+  ): Promise<Document> {
+    if (!file)
+      throw new BadRequestException('multipart field "file" is required');
+    // Multer decodes the filename as latin1; browsers send UTF-8.
+    const filename = Buffer.from(file.originalname, 'latin1').toString('utf8');
+    const modality = detectModality(filename, file.mimetype);
+    if (!modality) {
+      await rm(file.path, { force: true });
+      throw new UnsupportedMediaTypeException(
+        `Unsupported file type. Supported: ${SUPPORTED_EXTENSIONS.join(', ')}`,
+      );
+    }
+
+    const doc = await this.documentService.createDocument({
+      filename,
+      mime: file.mimetype,
+      modality,
+      scope: target.scope,
+      conversationId:
+        target.scope === 'conversation' ? target.conversationId : '',
+      sizeBytes: file.size,
+    });
+    try {
+      await this.storage.adoptUpload(file.path, doc.id, filename);
+      // jobId = document id: a document is never queued twice.
+      await this.queue.add(
+        'ingest',
+        { documentId: doc.id },
+        { jobId: doc.id, removeOnComplete: 500, removeOnFail: 500 },
+      );
+    } catch (e) {
+      await this.documentService.deleteDocument(doc.id);
+      throw e;
+    }
+    return doc;
+  }
+}

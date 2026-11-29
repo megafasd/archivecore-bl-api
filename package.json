@@ -1,33 +1,39 @@
 {
-  "name": "business-layer",
+  "name": "rag-bl-api",
   "version": "0.0.1",
-  "description": "",
+  "description": "Business layer of the RAG chatbot: REST + SSE for the browser, the RAG chat loop and media ingestion; calls the service layer over gRPC.",
   "author": "",
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
     "prebuild": "node scripts/check-submodule.mjs",
-    "build": "nest build api-gateway && nest build ingestion-worker && nest build chat-service",
-    "format": "prettier --write \"apps/**/*.ts\" \"libs/**/*.ts\"",
-    "lint": "eslint \"{apps,libs}/**/*.ts\" --fix",
+    "build": "nest build",
+    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
+    "start": "nest start",
+    "start:dev": "nest start --watch",
+    "start:debug": "nest start --debug --watch",
+    "start:prod": "node dist/app/main",
+    "lint": "eslint \"{src,test}/**/*.ts\" --fix",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "start:api-gateway": "node dist/apps/api-gateway/apps/api-gateway/src/main.js",
-    "start:ingestion-worker": "node dist/apps/ingestion-worker/apps/ingestion-worker/src/main.js",
-    "start:chat-service": "node dist/apps/chat-service/apps/chat-service/src/main.js"
+    "test:e2e": "jest --config ./test/jest-e2e.json",
+    "e2e": "node scripts/e2e.mjs",
+    "ask": "node scripts/ask.mjs"
   },
   "dependencies": {
     "@grpc/grpc-js": "^1.14.7",
     "@grpc/proto-loader": "^0.8.1",
     "@nestjs/bullmq": "^11.0.5",
     "@nestjs/common": "^11.0.1",
-    "@nestjs/config": "^4.0.4",
     "@nestjs/core": "^11.0.1",
     "@nestjs/microservices": "^11.2.12",
     "@nestjs/platform-express": "^11.0.1",
+    "@nestjs/swagger": "^11.4.8",
     "bullmq": "^6.7.10",
+    "class-transformer": "^0.5.1",
+    "class-validator": "^0.15.1",
     "dotenv": "^18.0.10",
     "gpt-tokenizer": "^4.1.2",
     "ioredis": "^6.1.0",
@@ -67,26 +73,22 @@
       "json",
       "ts"
     ],
-    "rootDir": ".",
+    "rootDir": "src",
     "testRegex": ".*\\.spec\\.ts$",
     "transform": {
       "^.+\\.(t|j)s$": "ts-jest"
     },
     "collectCoverageFrom": [
-      "**/*.(t|j)s"
+      "**/*.(t|j)s",
+      "!app/common-proto/**",
+      "!**/*.module.ts",
+      "!app/main.ts",
+      "!app/tracing.ts"
     ],
-    "coverageDirectory": "./coverage",
+    "coverageDirectory": "../coverage",
     "testEnvironment": "node",
-    "roots": [
-      "<rootDir>/apps/",
-      "<rootDir>/libs/"
-    ],
     "moduleNameMapper": {
-      "^@app/common(|/.*)$": "<rootDir>/libs/common/src/$1",
-      "^@app/ai(|/.*)$": "<rootDir>/libs/ai/src/$1",
-      "^@app/ingestion(|/.*)$": "<rootDir>/libs/ingestion/src/$1",
-      "^@app/chat(|/.*)$": "<rootDir>/libs/chat/src/$1",
-      "^@app/contracts/(.*)$": "<rootDir>/common-proto/ts/$1"
+      "^src/(.*)$": "<rootDir>/$1"
     }
   }
 }

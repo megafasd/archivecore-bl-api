@@ -1,0 +1,200 @@
+import { countTokens } from 'src/app/common/utils/token-count.util';
+import {
+  buildPrompt,
+  ContextHit,
+  formatMs,
+  HistoryTurn,
+  NO_CONTEXT_NOTE,
+  PromptInput,
+} from './prompt-builder.util';
+
+const hit = (
+  i: number,
+  words = 50,
+  extra: Partial<ContextHit> = {},
+): ContextHit => ({
+  chunkId: `c${i}`,
+  documentId: `d${i}`,
+  filename: `file${i}.txt`,
+  modality: 'text',
+  content: Array.from({ length: words }, (_, w) => `word${i}_${w}`).join(' '),
+  startMs: -1,
+  endMs: -1,
+  similarity: 0.9 - i * 0.01,
+  ...extra,
+});
+
+const turns = (n: number): HistoryTurn[] =>
+  Array.from({ length: n }, (_, i) => ({
+    role: i % 2 === 0 ? 'user' : 'assistant',
+    content: `turn ${i} `.repeat(20),
+  }));
+
+const base = (over: Partial<PromptInput> = {}): PromptInput => ({
+  system: 'You are helpful.',
+  history: [],
+  hits: [],
+  question: 'What is up?',
+  budgetTokens: 4000,
+  count: countTokens,
+  ...over,
+});
+
+/** Real token count of what will be sent, with the same per-message overhead. */
+const actual = (p: ReturnType<typeof buildPrompt>) =>
+  p.messages.reduce((sum, m) => sum + countTokens(m.content) + 4, 0);
+
+describe('buildPrompt', () => {
+  it('sends just system + question when nothing was retrieved', () => {
+    const p = buildPrompt(base());
+    expect(p.messages.map((m) => m.role)).toEqual(['system', 'user']);
+    expect(p.messages[1].content).toBe(`What is up?
+
+${NO_CONTEXT_NOTE}`);
+    expect(p.used).toEqual([]);
+  });
+
+  it('numbers used hits from 1 in rank order and embeds them in the user message', () => {
+    const p = buildPrompt(base({ hits: [hit(1), hit(2)] }));
+    expect(p.used.map((h) => [h.n, h.chunkId])).toEqual([
+      [1, 'c1'],
+      [2, 'c2'],
+    ]);
+    const user = p.messages.at(-1)!.content;
+    expect(user).toContain('[1] file1.txt (text)');
+    expect(user).toContain('[2] file2.txt (text)');
+    expect(user.endsWith('Question: What is up?')).toBe(true);
+  });
+
+  it('stays within the budget and drops what does not fit', () => {
+    const hits = Array.from({ length: 30 }, (_, i) => hit(i, 120));
+    const p = buildPrompt(
+      base({ hits, history: turns(20), budgetTokens: 2000 }),
+    );
+    expect(p.dropped.length).toBeGreaterThan(0);
+    expect(p.used.length + p.dropped.length).toBe(30);
+    expect(actual(p)).toBeLessThanOrEqual(2000);
+    expect(p.estimatedTokens).toBeLessThanOrEqual(2000);
+    // The estimate tracks the real count closely.
+    expect(Math.abs(p.estimatedTokens - actual(p))).toBeLessThan(40);
+  });
+
+  it('keeps the most recent history and never starts it with an assistant turn', () => {
+    const p = buildPrompt(base({ history: turns(40), budgetTokens: 1200 }));
+    expect(p.historyTurns).toBeGreaterThan(0);
+    expect(p.historyTurns).toBeLessThan(40);
+    expect(p.messages[1].role).toBe('user');
+    expect(p.messages.at(-2)!.content).toContain('turn 39');
+  });
+
+  it('reserves room for history even when context could fill everything', () => {
+    const hits = Array.from({ length: 50 }, (_, i) => hit(i, 120));
+    const p = buildPrompt(
+      base({ hits, history: turns(6), budgetTokens: 3000 }),
+    );
+    expect(p.historyTurns).toBe(6);
+  });
+
+  it('counts images and attaches them to the final user message', () => {
+    const withImage = hit(1, 20, {
+      images: ['AAAA'],
+      startMs: 90_000,
+      endMs: 130_000,
+      modality: 'video',
+    });
+    const p = buildPrompt(base({ hits: [withImage], tokensPerImage: 300 }));
+    expect(p.messages.at(-1)!.images).toEqual(['AAAA']);
+    expect(p.messages.at(-1)!.content).toContain('(video @ 1:30–2:10)');
+    expect(p.estimatedTokens).toBeGreaterThan(300);
+
+    const tooBig = buildPrompt(
+      base({ hits: [withImage], tokensPerImage: 10_000 }),
+    );
+    expect(tooBig.used).toEqual([]);
+    expect(tooBig.messages.at(-1)!.images).toBeUndefined();
+  });
+});
+
+describe('user corrections in the prompt', () => {
+  const song = (i: number, extra: Partial<ContextHit> = {}): ContextHit =>
+    hit(i, 20, {
+      documentId: 'song',
+      filename: 'band.mp3',
+      modality: 'audio',
+      startMs: i * 30_000,
+      endMs: (i + 1) * 30_000,
+      ...extra,
+    });
+
+  it("adds the file's note once, under its first excerpt", () => {
+    const note = 'Artist: Ivo Brandt';
+    const p = buildPrompt(
+      base({ hits: [song(0, { note }), song(1, { note }), hit(5)] }),
+    );
+    const user = p.messages.at(-1)!.content;
+    expect(
+      user.split(`Note from the user about this file: ${note}`),
+    ).toHaveLength(2);
+    expect(user).toMatch(
+      /\[1\] band\.mp3[^\n]*\nNote from the user about this file/,
+    );
+    expect(p.used.map((h) => h.showNote)).toEqual([true, false, false]);
+  });
+
+  it('marks corrected excerpts', () => {
+    const p = buildPrompt(
+      base({ hits: [song(0, { edited: true }), hit(5, 50, { edited: true })] }),
+    );
+    const user = p.messages.at(-1)!.content;
+    expect(user).toContain(
+      'band.mp3 (audio @ 0:00–0:30) (transcript corrected by the user)',
+    );
+    expect(user).toContain('file5.txt (text) (text corrected by the user)');
+  });
+
+  it('marks excerpts from a file the user sent', () => {
+    const p = buildPrompt(base({ hits: [song(0, { focus: true }), hit(5)] }));
+    const user = p.messages.at(-1)!.content;
+    expect(user).toContain(
+      '[1] band.mp3 (audio @ 0:00–0:30) (the file the user is asking about)',
+    );
+    expect(user).toContain('[2] file5.txt (text)\n');
+    expect(user).toContain(
+      'The question is about this file the user sent: band.mp3. Answer from its excerpts',
+    );
+    expect(user.endsWith('Question: What is up?')).toBe(true);
+  });
+
+  it('names no file when nothing is in scope', () => {
+    const p = buildPrompt(base({ hits: [hit(1)] }));
+    expect(p.messages.at(-1)!.content).not.toContain('The question is about');
+  });
+
+  it('adds nothing for blank notes or unedited chunks', () => {
+    const p = buildPrompt(base({ hits: [song(0, { note: '  ' })] }));
+    const user = p.messages.at(-1)!.content;
+    expect(user).not.toContain('Note from the user');
+    expect(user).not.toContain('corrected');
+  });
+
+  it('counts the note against the budget', () => {
+    const longNote = 'word '.repeat(300);
+    const hits = Array.from({ length: 8 }, (_, i) =>
+      hit(i, 120, { note: longNote }),
+    );
+    const p = buildPrompt(base({ hits, budgetTokens: 2500 }));
+    const actualTokens = p.messages.reduce(
+      (s, m) => s + countTokens(m.content) + 4,
+      0,
+    );
+    expect(actualTokens).toBeLessThanOrEqual(2500);
+  });
+});
+
+describe('formatMs', () => {
+  it('formats minutes and hours', () => {
+    expect(formatMs(0)).toBe('0:00');
+    expect(formatMs(65_000)).toBe('1:05');
+    expect(formatMs(3_726_000)).toBe('1:02:06');
+  });
+});
