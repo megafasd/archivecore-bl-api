@@ -61,6 +61,11 @@ export interface CorrectionView {
     context: string;
     /** How many times `before` appears in this chunk. */
     occurrences: number;
+    /**
+     * The matched stretch contains the exact words the user called wrong (not
+     * just a similar-looking line): safe to apply without asking.
+     */
+    confident: boolean;
   }>;
   /** A stated fact to add to a file's note. */
   note: { documentId: string; filename: string; text: string } | null;

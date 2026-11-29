@@ -2,6 +2,7 @@ import {
   bestMatches,
   cleanPhrase,
   contextAround,
+  isStrongMatch,
   locatePhrase,
 } from './correction.util';
 
@@ -152,5 +153,17 @@ describe('contextAround', () => {
     expect(bestMatches(all).map((m) => m.before)).toEqual([
       "Kickin' Taylor can't stand",
     ]);
+  });
+});
+
+describe('isStrongMatch', () => {
+  it('holds the wrong words (score under the penalty) or not', () => {
+    const strong = locatePhrase(
+      "Some call that superficial, don't wanna touch the color",
+      'color',
+      "don't wanna touch the cover",
+    );
+    expect(strong.map(isStrongMatch)).toEqual([true]);
+    expect(isStrongMatch({ score: 1004 })).toBe(false);
   });
 });

@@ -51,6 +51,7 @@ describe('ChatController', () => {
           content: 'q',
           attachmentIds: ['0192f3a0-0000-7000-8000-0000000000d1'],
           personality: 'neutral',
+          applyCorrections: false,
         },
         res as unknown as Response,
       ),
@@ -67,7 +68,12 @@ describe('ChatController', () => {
     const res = new FakeResponse();
     await controllerWith(answer).send(
       CONV,
-      { content: 'q', attachmentIds: [], personality: 'neutral' },
+      {
+        content: 'q',
+        attachmentIds: [],
+        personality: 'neutral',
+        applyCorrections: false,
+      },
       res as unknown as Response,
     );
     expect(res.chunks).toEqual([
@@ -85,7 +91,12 @@ describe('ChatController', () => {
     const res = new FakeResponse();
     await controllerWith(answer).send(
       CONV,
-      { content: 'q', attachmentIds: [], personality: 'neutral' },
+      {
+        content: 'q',
+        attachmentIds: [],
+        personality: 'neutral',
+        applyCorrections: false,
+      },
       res as unknown as Response,
     );
     expect(res.chunks).toEqual([
@@ -108,20 +119,30 @@ describe('ChatController', () => {
     }
     await controllerWith(answer).send(
       CONV,
-      { content: 'q', attachmentIds: [], personality: 'neutral' },
+      {
+        content: 'q',
+        attachmentIds: [],
+        personality: 'neutral',
+        applyCorrections: false,
+      },
       res as unknown as Response,
     );
     expect(seen?.aborted).toBe(true);
     expect(res.chunks).toHaveLength(1);
   });
 
-  it('passes the personality to the answer', async () => {
+  it('passes the personality and applyCorrections to the answer', async () => {
     const answer = jest.fn(async function* (): AsyncGenerator<AnswerEvent> {
       yield { event: 'token', data: { text: 'a' } };
     });
     await controllerWith(answer).send(
       CONV,
-      { content: 'q', attachmentIds: [], personality: 'edith' },
+      {
+        content: 'q',
+        attachmentIds: [],
+        personality: 'edith',
+        applyCorrections: true,
+      },
       new FakeResponse() as unknown as Response,
     );
     expect(answer).toHaveBeenCalledWith(
@@ -130,6 +151,7 @@ describe('ChatController', () => {
       expect.any(AbortSignal),
       [],
       'edith',
+      true,
     );
   });
 
@@ -139,7 +161,12 @@ describe('ChatController', () => {
     await expect(
       controllerWith(jest.fn()).send(
         CONV,
-        { content: 'q', attachmentIds: [], personality: 'neutral' },
+        {
+          content: 'q',
+          attachmentIds: [],
+          personality: 'neutral',
+          applyCorrections: false,
+        },
         res as unknown as Response,
       ),
     ).rejects.toThrow('404');

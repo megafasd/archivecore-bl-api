@@ -17,6 +17,7 @@ import { IChatService } from '../interfaces/chat-service.interface';
 import type { AnswerEvent } from '../types/answer-event.types';
 import {
   bestMatches,
+  isStrongMatch,
   contextAround,
   locatePhrase,
 } from '../utils/correction.util';
@@ -38,7 +39,9 @@ import {
   NumberedHit,
 } from '../utils/prompt-builder.util';
 import { resolveRoute } from '../utils/route.util';
+import { applyCorrection, isConfident } from '../utils/apply-correction.util';
 import {
+  namesUnreferencedItem,
   ARCHIVE_QUESTIONS,
   dropNearDuplicates,
   inventorySuggestions,
@@ -99,6 +102,7 @@ export class ChatService extends IChatService {
     signal: AbortSignal,
     attachmentIds: string[] = [],
     personality: Personality = 'neutral',
+    applyCorrections = false,
   ): AsyncGenerator<AnswerEvent> {
     const past = await this.messageService.listMessages(conversationId);
     const attachments = await this.resolveAttachments(
@@ -281,7 +285,34 @@ export class ChatService extends IChatService {
       },
     };
 
-    // 6. Follow-up suggestions, after the answer is saved and shown.
+    // 6. Normal mode: a confident correction is applied without asking (the
+    //    answer already used it). Developer mode confirms on a card instead, and a
+    //    correction that is not confident is asked about in plain words.
+    if (
+      applyCorrections &&
+      proposal &&
+      isConfident(proposal) &&
+      !signal.aborted
+    ) {
+      const applied = await applyCorrection(proposal, {
+        replaceInChunk: (id, before, after) =>
+          this.chunkService.replaceInChunk(id, before, after),
+        getNote: async (id) =>
+          (await this.documentService.getDocument(id)).note,
+        setNote: (id, note) =>
+          this.documentService.updateDocumentNote(id, note),
+        onSkip: (what, err) =>
+          this.logger.warn(`correction not applied (${what}): ${err.message}`),
+      });
+      this.logger.log(
+        `correction applied: ${applied.edits.length} edit(s)${applied.note ? ' + note' : ''}`,
+      );
+      if (applied.edits.length || applied.note) {
+        yield { event: 'correction-applied', data: applied };
+      }
+    }
+
+    // 7. Follow-up suggestions, after the answer is saved and shown.
     if (this.config.suggestionsEnabled && !signal.aborted) {
       let items: string[] = [];
       if (route === 'inventory') {
@@ -302,6 +333,11 @@ export class ChatService extends IChatService {
           askedNow: [
             text,
             ...(condensed.query !== text ? [condensed.query] : []),
+          ],
+          referenced: [
+            ...excerpts.map((h) => h.filename),
+            ...attachments.map((a) => a.filename),
+            ...referencedFiles(past),
           ],
         });
       }
@@ -324,8 +360,11 @@ export class ChatService extends IChatService {
     excerpts: NumberedHit[];
     askedBefore: string[];
     askedNow: string[];
+    /** Filenames this chat has referenced: the only ones a suggestion may name. */
+    referenced: string[];
   }): Promise<string[]> {
-    const { question, answer, excerpts, askedBefore, askedNow } = input;
+    const { question, answer, excerpts, askedBefore, askedNow, referenced } =
+      input;
     if (excerpts.length === 0) return [];
     const startedAt = Date.now();
     let timer: NodeJS.Timeout | undefined;
@@ -345,7 +384,14 @@ export class ChatService extends IChatService {
         ],
         { maxTokens: 160, temperature: 0.3, format: SUGGESTIONS_FORMAT },
       );
-      const candidates = parseSuggestions(reply, [question, ...askedBefore]);
+      const candidates = parseSuggestions(reply, [
+        question,
+        ...askedBefore,
+      ]).filter((s) => {
+        const other = namesUnreferencedItem(s, referenced);
+        if (other) this.logger.log(`suggestion dropped (other item): "${s}"`);
+        return !other;
+      });
       return dropNearDuplicates(
         candidates,
         [...askedNow, ...askedBefore],
@@ -516,6 +562,7 @@ export class ChatService extends IChatService {
           after: m.after,
           context: contextAround(chunk.content, m),
           occurrences: chunk.content.split(m.before).length - 1,
+          confident: isStrongMatch(m),
         });
       }
     }
@@ -736,13 +783,24 @@ export function correctionInstructions(c: Condensed): string[] {
       ? `"${c.correction.wrong}" should be "${c.correction.right}"`
       : `the right wording is "${c.correction.right}"`;
     lines.push(
-      `Correction from the user: ${what}. Treat the corrected wording as right, even where an excerpt or an earlier answer says otherwise, and say it was misheard.`,
+      `Correction from the user: ${what}. Treat the corrected wording as right, even where an excerpt or an earlier answer says otherwise; acknowledge it briefly (for example, that it was misheard) and use it from now on.`,
     );
   }
   if (c.fact) {
     lines.push(`The user states: "${c.fact}". Treat it as true for that item.`);
   }
   return lines;
+}
+
+/** Filenames this chat referenced before: sent with its messages or cited by its answers. */
+function referencedFiles(past: Message[]): string[] {
+  return past.flatMap((m) => {
+    const view = toMessageView(m);
+    return [
+      ...view.attachments.map((a) => a.filename),
+      ...view.citations.filter((c) => c.cited).map((c) => c.filename),
+    ];
+  });
 }
 
 /** The user's earlier questions in this chat, newest first. */

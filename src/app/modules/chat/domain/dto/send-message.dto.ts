@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
   IsArray,
+  IsBoolean,
   IsIn,
   IsNotEmpty,
   IsOptional,
@@ -44,4 +45,13 @@ export class SendMessageDto {
     message: `personality must be one of ${PERSONALITY_IDS.join(', ')}`,
   })
   personality: Personality = 'neutral';
+
+  @ApiPropertyOptional({
+    default: false,
+    description:
+      'Apply a confident correction (or stated fact) from this message without asking, and send correction-applied. Normal mode sets it; Developer mode confirms on a card instead.',
+  })
+  @IsOptional()
+  @IsBoolean({ message: 'applyCorrections must be a boolean' })
+  applyCorrections = false;
 }

@@ -24,5 +24,6 @@ export abstract class IChatService {
     signal: AbortSignal,
     attachmentIds?: string[],
     personality?: Personality,
+    applyCorrections?: boolean,
   ): AsyncGenerator<AnswerEvent>;
 }

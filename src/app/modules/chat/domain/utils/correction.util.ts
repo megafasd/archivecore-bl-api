@@ -194,6 +194,14 @@ export function locatePhrase(
   return matches;
 }
 
+/**
+ * Whether a match contains the words the user called wrong (or replaced the
+ * exact wrong phrase), rather than only looking like the corrected wording.
+ */
+export function isStrongMatch(m: Pick<PhraseMatch, 'score'>): boolean {
+  return m.score < NO_WRONG_PENALTY;
+}
+
 /** Up to `pad` characters around a match, for the confirm card. */
 export function contextAround(text: string, m: PhraseMatch, pad = 60): string {
   const from = Math.max(0, m.start - pad);

@@ -2,6 +2,7 @@ import {
   cosine,
   dropNearDuplicates,
   inventorySuggestions,
+  namesUnreferencedItem,
   MAX_SUGGESTION_CHARS,
   parseSuggestions,
   SUGGESTIONS_PROMPT,
@@ -173,5 +174,39 @@ describe('suggestionsContext', () => {
       'Question: Q?\n\nAnswer: A.\n\nExcerpts:\n[1] policy.txt: Line one. Line two.\n\n' +
         'Already asked (do not suggest these again, even reworded):\n- Q?\n- Earlier?',
     );
+  });
+});
+
+describe('namesUnreferencedItem', () => {
+  const referenced = ['Paper Lantern.mp3', 'zorblax_leave-policy.txt'];
+
+  it('allows suggestions that name no item or only referenced ones', () => {
+    expect(
+      namesUnreferencedItem('What does summer shade mean?', referenced),
+    ).toBe(false);
+    expect(
+      namesUnreferencedItem('Summarize Paper Lantern.mp3', referenced),
+    ).toBe(false);
+    expect(
+      namesUnreferencedItem(
+        'Does ZORBLAX_LEAVE-POLICY.TXT cover part-timers?',
+        referenced,
+      ),
+    ).toBe(false);
+  });
+
+  it('flags a suggestion naming an item the chat has not referenced', () => {
+    expect(
+      namesUnreferencedItem('Summarize q3_kickoff-call.wav', referenced),
+    ).toBe(true);
+    expect(
+      namesUnreferencedItem(
+        'Compare Paper Lantern.mp3 with touch.mp3',
+        referenced,
+      ),
+    ).toBe(true);
+    expect(
+      namesUnreferencedItem('What is in superLover.mp3?', ['Lover.mp3']),
+    ).toBe(true);
   });
 });

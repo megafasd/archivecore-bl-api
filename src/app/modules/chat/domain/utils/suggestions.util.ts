@@ -54,6 +54,7 @@ Rules:
 - Never suggest something already asked, even with different words or with the item's title. Each suggestion must go further: a specific detail, a related point, or a comparison.
 - Under 60 characters each, phrased as the user would type them, in the user's language.
 - Never ask about the collection itself (which items exist, how many, what kinds, what else there is, what was uploaded or shared); ask only about what the items say or show.
+- Only name items that appear in the excerpts or the conversation.
 - Refer to an item by its filename when you name it.
 Reply as JSON: {"suggestions": ["...", "...", "..."]}.`;
 
@@ -175,6 +176,34 @@ export async function dropNearDuplicates(
     labels.push(text);
   });
   return kept;
+}
+
+/** Something that looks like a filename the app accepts ("band.mp3", "Q3 notes.pdf"). */
+const FILENAME =
+  /[\p{L}\p{N}][\p{L}\p{N} _.()'&,-]*?\.(?:mp3|wav|m4a|ogg|flac|aac|mp4|mov|mkv|webm|avi|txt|md|markdown|pdf)\b/giu;
+
+/**
+ * Whether a suggestion names an item the chat has not referenced (sent with
+ * it, or cited by its answers). Follow-ups stay within what the user brought
+ * into the conversation; naming another archive item reads as the app pushing
+ * content. Compared case-insensitively; a name counts as referenced when it
+ * ends with one of the referenced filenames (the regex may take extra words
+ * in front: "summarize band.mp3").
+ */
+export function namesUnreferencedItem(
+  suggestion: string,
+  referenced: string[],
+): boolean {
+  const known = referenced.map((f) => f.toLowerCase());
+  return [...suggestion.matchAll(FILENAME)].some((m) => {
+    const name = m[0].toLowerCase();
+    // "summarize band.mp3" names band.mp3; "superband.mp3" does not.
+    return !known.some(
+      (k) =>
+        name === k ||
+        (name.endsWith(k) && /[^\p{L}\p{N}]$/u.test(name.slice(0, -k.length))),
+    );
+  });
 }
 
 /** Inventory answers suggest looking into the listed items; no model call needed. */

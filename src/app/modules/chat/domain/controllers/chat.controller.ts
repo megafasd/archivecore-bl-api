@@ -81,6 +81,7 @@ export class ChatController {
         abort.signal,
         body.attachmentIds ?? [],
         body.personality ?? 'neutral',
+        body.applyCorrections ?? false,
       )) {
         if (abort.signal.aborted) break;
         write(e.event, e.data);

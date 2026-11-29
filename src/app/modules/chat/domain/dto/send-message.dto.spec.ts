@@ -18,6 +18,16 @@ describe('SendMessageDto', () => {
     expect(dto.content).toBe('hi');
     expect(dto.attachmentIds).toEqual([]);
     expect(dto.personality).toBe('neutral');
+    expect(dto.applyCorrections).toBe(false);
+  });
+
+  it('accepts applyCorrections as a boolean only', async () => {
+    const ok = await check({ content: 'q', applyCorrections: true });
+    expect(ok.messages).toEqual([]);
+    expect(ok.dto.applyCorrections).toBe(true);
+    expect(
+      (await check({ content: 'q', applyCorrections: 'yes' })).messages,
+    ).toContain('applyCorrections must be a boolean');
   });
 
   it('requires non-blank content', async () => {
