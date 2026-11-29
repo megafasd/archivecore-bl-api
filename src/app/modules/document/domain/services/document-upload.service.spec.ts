@@ -4,6 +4,7 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import type { Queue } from 'bullmq';
+import { rm } from 'node:fs/promises';
 import { Document } from 'src/app/common-proto/messages/domain_knowledge/document/document_entities';
 import type { IngestJob } from 'src/app/common/constants/queue.constants';
 import { StorageService } from 'src/app/common/services/storage.service';
@@ -90,6 +91,19 @@ describe('DocumentUploadService', () => {
       }),
     ).rejects.toBeInstanceOf(UnsupportedMediaTypeException);
     expect(documents.createDocument).not.toHaveBeenCalled();
+  });
+
+  it('refuses an empty file before registering it', async () => {
+    const empty = { ...file('notes.txt', 'text/plain'), size: 0 };
+    await expect(
+      service.upload(empty, {
+        scope: 'conversation',
+        conversationId: 'c1',
+      }),
+    ).rejects.toThrow(new BadRequestException('notes.txt is empty.'));
+    expect(documents.createDocument).not.toHaveBeenCalled();
+    expect(queue.add).not.toHaveBeenCalled();
+    expect(rm).toHaveBeenCalledWith('/tmp/x', { force: true });
   });
 
   it('deletes the record when queueing fails', async () => {

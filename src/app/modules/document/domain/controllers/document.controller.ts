@@ -16,6 +16,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
+  ApiBadRequestResponse,
   ApiBody,
   ApiConflictResponse,
   ApiConsumes,
@@ -61,6 +62,7 @@ export class DocumentController {
   })
   @ApiConsumes('multipart/form-data')
   @ApiBody({ type: UploadDocumentDto })
+  @ApiBadRequestResponse({ description: 'No file, or the file is empty' })
   @ApiUnsupportedMediaTypeResponse()
   upload(@UploadedFile() file: Express.Multer.File): Promise<Document> {
     return this.documentUploadService.upload(file, { scope: 'library' });

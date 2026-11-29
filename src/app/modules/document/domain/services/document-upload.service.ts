@@ -48,6 +48,12 @@ export class DocumentUploadService extends IDocumentUploadService {
         `Unsupported file type. Supported: ${SUPPORTED_EXTENSIONS.join(', ')}`,
       );
     }
+    // Nothing to extract: refuse now, rather than register and queue a
+    // document that can only fail ("No content could be extracted").
+    if (file.size === 0) {
+      await rm(file.path, { force: true });
+      throw new BadRequestException(`${filename} is empty.`);
+    }
 
     const doc = await this.documentService.createDocument({
       filename,

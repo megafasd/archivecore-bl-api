@@ -12,12 +12,14 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
+  ApiBadRequestResponse,
   ApiBody,
   ApiConsumes,
   ApiNoContentResponse,
   ApiNotFoundResponse,
   ApiOperation,
   ApiTags,
+  ApiUnsupportedMediaTypeResponse,
 } from '@nestjs/swagger';
 import { Conversation } from 'src/app/common-proto/messages/domain_conversation/conversation/conversation_entities';
 import { Document } from 'src/app/common-proto/messages/domain_knowledge/document/document_entities';
@@ -106,6 +108,8 @@ export class ConversationController {
   @ApiConsumes('multipart/form-data')
   @ApiBody({ type: UploadDocumentDto })
   @ApiNotFoundResponse()
+  @ApiBadRequestResponse({ description: 'No file, or the file is empty' })
+  @ApiUnsupportedMediaTypeResponse()
   async attach(
     @Param('id', ParseUUIDPipe) id: string,
     @UploadedFile() file: Express.Multer.File,

@@ -3,6 +3,29 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.3] - 2026-11-29
+
+### Summary
+Empty files are refused at upload.
+
+### Added
+N/A
+
+### Changed
+- **`POST /documents` and `POST /conversations/:id/attachments`** answer `400` ("<name> is empty.") for a 0-byte file, before anything is registered or queued. Before, the upload was accepted, failed in ingestion with "No content could be extracted", and stayed in the library as a failed item. Both endpoints now document `400` and `415`.
+
+### Fixed
+N/A
+
+### Deprecated
+N/A
+
+### Removed
+N/A
+
+### Security
+N/A
+
 ## [1.3.2] - 2026-11-29
 
 ### Summary
