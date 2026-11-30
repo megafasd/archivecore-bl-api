@@ -91,6 +91,38 @@ export async function hasAudio(path: string): Promise<boolean> {
   return stdout.trim().length > 0;
 }
 
+/**
+ * ffprobe's "index,attached_pic" lines for the video streams: true when one is
+ * a moving picture. Cover art in an audio file is a video stream too, marked
+ * attached_pic=1, and does not count.
+ */
+export function hasMovingPicture(csv: string): boolean {
+  return csv
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .some((line) => line.split(',')[1] !== '1');
+}
+
+/**
+ * True when the file has a real video stream. A voice note saved as .webm is
+ * labelled video/webm by browsers but holds audio only.
+ */
+export async function hasVideo(path: string): Promise<boolean> {
+  const stdout = await ffprobe([
+    '-v',
+    'error',
+    '-select_streams',
+    'v',
+    '-show_entries',
+    'stream=index:stream_disposition=attached_pic',
+    '-of',
+    'csv=p=0',
+    path,
+  ]);
+  return hasMovingPicture(stdout);
+}
+
 /** Whisper's native input: 16 kHz mono 16-bit PCM. */
 export function extractSpeechAudio(input: string, outputWav: string) {
   return ffmpeg([

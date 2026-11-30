@@ -14,7 +14,12 @@ import {
 } from 'src/app/common/constants/queue.constants';
 import { StorageService } from 'src/app/common/services/storage.service';
 import {
+  hasAudio,
+  hasVideo,
+} from 'src/app/modules/ai/domain/utils/ffmpeg.util';
+import {
   detectModality,
+  Modality,
   SUPPORTED_EXTENSIONS,
 } from 'src/app/modules/ingestion/domain/utils/modality.util';
 import { IDocumentService } from '../interfaces/document-service.interface';
@@ -22,6 +27,26 @@ import {
   IDocumentUploadService,
   UploadTarget,
 } from '../interfaces/document-upload-service.interface';
+
+/**
+ * A "video" with no moving picture but with sound is ingested as audio.
+ * Browsers label every .webm video/webm, voice notes included, and the video
+ * pipeline failed on them ("Output file #0 does not contain any stream").
+ * If the probe fails, the file keeps its detected modality and ingestion
+ * reports what is wrong, as before.
+ */
+async function audioOnlyAsAudio(
+  modality: Modality,
+  path: string,
+): Promise<Modality> {
+  if (modality !== 'video') return modality;
+  try {
+    if (!(await hasVideo(path)) && (await hasAudio(path))) return 'audio';
+  } catch {
+    // Unreadable here: let ingestion say so.
+  }
+  return modality;
+}
 
 @Injectable()
 export class DocumentUploadService extends IDocumentUploadService {
@@ -41,8 +66,8 @@ export class DocumentUploadService extends IDocumentUploadService {
       throw new BadRequestException('multipart field "file" is required');
     // Multer decodes the filename as latin1; browsers send UTF-8.
     const filename = Buffer.from(file.originalname, 'latin1').toString('utf8');
-    const modality = detectModality(filename, file.mimetype);
-    if (!modality) {
+    const detected = detectModality(filename, file.mimetype);
+    if (!detected) {
       await rm(file.path, { force: true });
       throw new UnsupportedMediaTypeException(
         `Unsupported file type. Supported: ${SUPPORTED_EXTENSIONS.join(', ')}`,
@@ -54,6 +79,7 @@ export class DocumentUploadService extends IDocumentUploadService {
       await rm(file.path, { force: true });
       throw new BadRequestException(`${filename} is empty.`);
     }
+    const modality = await audioOnlyAsAudio(detected, file.path);
 
     const doc = await this.documentService.createDocument({
       filename,

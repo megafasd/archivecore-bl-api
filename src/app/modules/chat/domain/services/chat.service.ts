@@ -27,10 +27,12 @@ import {
 } from '../utils/correction.util';
 import {
   Condensed,
+  answeredWithoutFiles,
   FOCUS_TOP_K,
   FOCUS_WHOLE_MAX_CHUNKS,
   interleave,
   parseCondensed,
+  pointsAtFile,
   recentSentFiles,
   routerFiles,
   Route,
@@ -87,6 +89,9 @@ import {
 /** Suggestions are a nicety: never wait longer than this for them (model call + duplicate check). */
 const SUGGESTIONS_TIMEOUT_MS = 5000;
 
+/** Marks, for the router, a last answer that used none of the user's files. */
+const GENERAL_ANSWER_MARK = '(general knowledge, no files used)';
+
 const CONDENSE_PROMPT = `First choose a route for the user's latest message:
 - "inventory": it asks what the user has shared or uploaded: which items, how many, what kinds, the newest or longest one (for example "what files do I have?", "how many recordings are there?", "list my documents").
 - "general": only greetings, thanks, small talk, creative writing or arithmetic (for example "hi", "thanks!", "write a haiku about rain", "what is 12 times 7?").
@@ -96,6 +101,7 @@ Resolve pronouns and references using the conversation. Keep names, numbers and 
 Also say which of the files the user recently sent the latest message is about, or "none".
 Choose a file only when the message refers to it ("this file", "the song", "it", or its content), not just because it was sent earlier.
 A file marked "(sent with the latest message)" is the one "this file", "this picture", "this photo" or "it" means; choose an earlier file only when the message clearly refers to that one (by name, or "the previous photo", "the lasagna picture").
+An assistant line marked ${GENERAL_ANSWER_MARK} used none of the user's files: right after it, "that", "it", "this" or "explain more" mean that answer, so rewrite the query about that answer's subject and choose file "none", unless the latest message names or describes a file.
 If the latest message corrects what a file says (for example a misheard lyric or word), set "corrects_file" to true, "right" to the user's corrected wording and "wrong" to the wrong words as the assistant or the transcript had them; use a few words of context on both so the phrase is unique (for example "top of my mind" and "top of my lip"). Otherwise set "corrects_file" to false and leave both empty.
 If the latest message states a fact about a file (artist, title, speaker, date), set "fact" to a short "Label: value" note using the user's words, such as "Artist: <name>". Otherwise leave it empty.
 Reply as JSON: {"route": "content" | "inventory" | "general", "corrects_file": true or false, "wrong": "...", "right": "...", "fact": "...", "query": "...", "file": "<file name>" or "none"}.`;
@@ -170,19 +176,50 @@ export class ChatService extends IChatService {
       attachments,
       recentSentFiles(past.map(toMessageView)),
     );
-    const routedAt = Date.now();
-    const condensed: Condensed = await this.condense(history, text, sentFiles);
-    const routeMs = Date.now() - routedAt;
-    const query = history.length ? condensed.query : text;
     // What this chat can search: its attachments, then the library (ready only).
     const searchable = await this.searchable(conversationId);
+    // The last answer came from general knowledge: the router is told so, and
+    // "explain that" right after it is not taken as pointing at a file.
+    const lastAnswer = [...past].reverse().find((m) => m.role === 'assistant');
+    const afterGeneral = answeredWithoutFiles(
+      lastAnswer ? toMessageView(lastAnswer) : undefined,
+      searchable.map((d) => d.filename),
+    );
+    const routedAt = Date.now();
+    const routerOut: Condensed = await this.condense(
+      history,
+      text,
+      sentFiles,
+      afterGeneral,
+    );
+    const routeMs = Date.now() - routedAt;
+    const typedNames = namedItems(text, searchable);
+    // Nothing sent, named or described in the message, and the last answer
+    // used no files: a file the router picks (or names in its rewrite) is not
+    // forced into the prompt. It can still come in through the search, like
+    // any file, if it passes the relevance check.
+    const loose =
+      afterGeneral &&
+      attachments.length === 0 &&
+      typedNames.length === 0 &&
+      !pointsAtFile(text);
+    const condensed: Condensed = loose
+      ? { ...routerOut, fileId: null }
+      : routerOut;
+    if (loose && routerOut.fileId)
+      this.logger.log(
+        'router file pick not forced: the last answer used no files and the message points at none',
+      );
+    const query = history.length ? condensed.query : text;
     // Items the message names ("Summarize Velora Oct SOA.pdf"), as typed and as
     // the router rewrote it: a name is not similar in meaning to its content, so
     // without this the item's chunks fall under the cutoff.
     const named = [
       ...new Set([
-        ...namedItems(text, searchable),
-        ...(history.length ? namedItems(condensed.query, searchable) : []),
+        ...typedNames,
+        ...(history.length && !loose
+          ? namedItems(condensed.query, searchable)
+          : []),
       ]),
     ];
     const routed = resolveRoute(condensed, {
@@ -265,7 +302,6 @@ export class ChatService extends IChatService {
 
     // A correction or stated fact: propose edits for the user to confirm, and
     // tell the model plainly in this turn (earlier answers may say otherwise).
-    const lastAnswer = [...past].reverse().find((m) => m.role === 'assistant');
     const cited = lastAnswer ? toMessageView(lastAnswer).citations : [];
     // Where to look for the misheard words: the files the user points at, the
     // files the previous answer cited, then the files retrieved for this message.
@@ -786,14 +822,20 @@ export class ChatService extends IChatService {
     history: HistoryTurn[],
     latest: string,
     files: SentFile[],
+    afterGeneral = false,
   ): Promise<Condensed> {
-    const transcript = history.length
-      ? history
-          .slice(-6)
-          .map(
-            (t) =>
-              `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.content.slice(0, 500)}`,
-          )
+    const recent = history.slice(-6);
+    const transcript = recent.length
+      ? recent
+          .map((t, i) => {
+            const who =
+              t.role === 'user'
+                ? 'User'
+                : afterGeneral && i === recent.length - 1
+                  ? `Assistant ${GENERAL_ANSWER_MARK}`
+                  : 'Assistant';
+            return `${who}: ${t.content.slice(0, 500)}`;
+          })
           .join('\n')
       : '(none)';
     const names = files.map((f) => f.filename);

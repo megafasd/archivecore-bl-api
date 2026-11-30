@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
-import { extractFrame, frameArgs } from './ffmpeg.util';
+import { extractFrame, frameArgs, hasMovingPicture } from './ffmpeg.util';
 
 jest.mock('node:child_process', () => ({ execFile: jest.fn() }));
 jest.mock('node:fs/promises', () => ({ stat: jest.fn() }));
@@ -75,5 +75,25 @@ describe('extractFrame', () => {
     ).resolves.toBeUndefined();
     const [[, args]] = run.mock.calls as [string, string[]][];
     expect(args).not.toContain('-ss');
+  });
+});
+
+describe('hasMovingPicture', () => {
+  it('is false with no video stream (an audio-only .webm)', () => {
+    expect(hasMovingPicture('')).toBe(false);
+    expect(hasMovingPicture('\n')).toBe(false);
+  });
+
+  it('is false when the only video stream is cover art (attached_pic=1)', () => {
+    expect(hasMovingPicture('1,1\n')).toBe(false);
+  });
+
+  it('is true for a real video stream, also next to cover art', () => {
+    expect(hasMovingPicture('0,0\n')).toBe(true);
+    expect(hasMovingPicture('0,1\n1,0\n')).toBe(true);
+  });
+
+  it('counts a stream without a disposition field as a picture', () => {
+    expect(hasMovingPicture('0\n')).toBe(true);
   });
 });

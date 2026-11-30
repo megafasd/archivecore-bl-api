@@ -112,12 +112,16 @@ describe('ChatService.answer', () => {
       route?: string;
       /** Turns follow-up suggestions on; the model replies with these. */
       suggestions?: string[];
+      /** Earlier messages of the chat. */
+      past?: object[];
+      /** The file the router picks (default "none"). */
+      routerFile?: string;
     } = {},
   ) => {
     const created: { role: string; content: string }[] = [];
     let streamed: { content: string }[] = [];
     const messageService = {
-      listMessages: jest.fn().mockResolvedValue([]),
+      listMessages: jest.fn().mockResolvedValue(over.past ?? []),
       createMessage: jest.fn((m: { role: string; content: string }) => {
         created.push(m);
         return Promise.resolve({
@@ -162,7 +166,7 @@ describe('ChatService.answer', () => {
                 right: '',
                 fact: '',
                 query: 'q',
-                file: 'none',
+                file: over.routerFile ?? 'none',
               }),
         ),
       ),
@@ -531,6 +535,118 @@ describe('ChatService.answer', () => {
       expect(used).toContain('PHOTO_B.JPG');
       expect(used).toContain('Paper Lantern.mp3');
       expect(used).not.toContain('PHOTO_A.JPG');
+    });
+  });
+
+  describe('a follow-up right after a general-knowledge answer', () => {
+    const ferry = {
+      id: 'f1',
+      filename: 'ferry.mp3',
+      conversationId: CONV,
+      scope: 'conversation',
+      status: 'ready',
+      modality: 'audio',
+      chunkCount: 1,
+      createdAt: '2026-11-29T00:00:00Z',
+      error: '',
+    };
+    const msg = (
+      role: string,
+      content: string,
+      citations: object[] = [],
+      attachments: object[] = [],
+    ) => ({
+      id: `${role}-${content.length}`,
+      conversationId: CONV,
+      role,
+      content,
+      citationsJson: JSON.stringify(citations),
+      attachmentsJson: JSON.stringify(attachments),
+    });
+    const sent = [
+      { documentId: 'f1', filename: 'ferry.mp3', modality: 'audio' },
+    ];
+    const fileAnswer = msg('assistant', 'The ferry leaves at 6:40 [1].', [
+      { n: 1, documentId: 'f1', cited: true },
+    ]);
+    const general = [
+      msg('user', 'What is this recording about?', [], sent),
+      fileAnswer,
+      msg('user', 'What is the chemical symbol for gold?'),
+      msg('assistant', 'The chemical symbol for gold is Au.'),
+    ];
+    const focusSearched = (t: { chunkService: { searchChunks: jest.Mock } }) =>
+      (
+        t.chunkService.searchChunks.mock.calls as [{ documentIds: string[] }][]
+      ).some(([q]) => q.documentIds.length === 1 && q.documentIds[0] === 'f1');
+    const routerInput = (t: { ollama: { complete: jest.Mock } }) =>
+      (t.ollama.complete.mock.calls[0] as [{ content: string }[]])[0][1]
+        .content;
+
+    it('marks that answer for the router', async () => {
+      const t = setup({ attached: [ferry], past: general });
+      await t.run(
+        new AbortController().signal,
+        'Can you explain that more simply?',
+      );
+      expect(routerInput(t)).toContain(
+        'Assistant (general knowledge, no files used): The chemical symbol for gold is Au.',
+      );
+    });
+
+    it('does not force the file the router picks for "that"', async () => {
+      const t = setup({
+        attached: [ferry],
+        past: general,
+        routerFile: 'ferry.mp3',
+      });
+      await t.run(
+        new AbortController().signal,
+        'Can you explain that more simply?',
+      );
+      expect(focusSearched(t)).toBe(false);
+    });
+
+    it('keeps the pick when the message points at a file', async () => {
+      const t = setup({
+        attached: [ferry],
+        past: general,
+        routerFile: 'ferry.mp3',
+      });
+      await t.run(
+        new AbortController().signal,
+        'And in the recording, who is the captain?',
+      );
+      expect(focusSearched(t)).toBe(true);
+    });
+
+    it('keeps the pick when the last answer used the file', async () => {
+      const t = setup({
+        attached: [ferry],
+        past: [
+          msg('user', 'What is this recording about?', [], sent),
+          fileAnswer,
+        ],
+        routerFile: 'ferry.mp3',
+      });
+      await t.run(new AbortController().signal, 'And who is the captain?');
+      expect(focusSearched(t)).toBe(true);
+      expect(routerInput(t)).not.toContain('general knowledge, no files used');
+    });
+
+    it('keeps the pick after a list of the shared items (no citations, but names them)', async () => {
+      const t = setup({
+        attached: [ferry],
+        past: [
+          msg('user', 'What is this recording about?', [], sent),
+          fileAnswer,
+          msg('user', 'What files do I have?'),
+          msg('assistant', 'You have shared ferry.mp3.'),
+        ],
+        routerFile: 'ferry.mp3',
+      });
+      await t.run(new AbortController().signal, 'Summarize it');
+      expect(focusSearched(t)).toBe(true);
     });
   });
 

@@ -8,10 +8,20 @@ import { rm } from 'node:fs/promises';
 import { Document } from 'src/app/common-proto/messages/domain_knowledge/document/document_entities';
 import type { IngestJob } from 'src/app/common/constants/queue.constants';
 import { StorageService } from 'src/app/common/services/storage.service';
+import {
+  hasAudio,
+  hasVideo,
+} from 'src/app/modules/ai/domain/utils/ffmpeg.util';
 import { IDocumentService } from '../interfaces/document-service.interface';
 import { DocumentUploadService } from './document-upload.service';
 
 jest.mock('node:fs/promises', () => ({ rm: jest.fn() }));
+jest.mock('src/app/modules/ai/domain/utils/ffmpeg.util', () => ({
+  hasVideo: jest.fn(),
+  hasAudio: jest.fn(),
+}));
+const probeVideo = hasVideo as jest.Mock;
+const probeAudio = hasAudio as jest.Mock;
 
 const file = (originalname: string, mimetype: string) =>
   ({ originalname, mimetype, path: '/tmp/x', size: 5 }) as Express.Multer.File;
@@ -112,6 +122,58 @@ describe('DocumentUploadService', () => {
       service.upload(file('a.txt', 'text/plain'), { scope: 'library' }),
     ).rejects.toThrow('redis down');
     expect(documents.deleteDocument).toHaveBeenCalledWith('d1');
+  });
+
+  describe('a file labelled video', () => {
+    beforeEach(() => {
+      probeVideo.mockReset();
+      probeAudio.mockReset();
+    });
+    const modalityOf = () =>
+      (documents.createDocument.mock.calls[0][0] as { modality: string })
+        .modality;
+
+    it('is stored as audio when it has sound but no picture (a .webm voice note)', async () => {
+      probeVideo.mockResolvedValue(false);
+      probeAudio.mockResolvedValue(true);
+      await service.upload(file('note.webm', 'video/webm'), {
+        scope: 'library',
+      });
+      expect(probeVideo).toHaveBeenCalledWith('/tmp/x');
+      expect(modalityOf()).toBe('audio');
+    });
+
+    it('stays video when it has a picture', async () => {
+      probeVideo.mockResolvedValue(true);
+      probeAudio.mockResolvedValue(true);
+      await service.upload(file('clip.webm', 'video/webm'), {
+        scope: 'library',
+      });
+      expect(modalityOf()).toBe('video');
+    });
+
+    it('stays video when it has neither (ingestion reports it)', async () => {
+      probeVideo.mockResolvedValue(false);
+      probeAudio.mockResolvedValue(false);
+      await service.upload(file('empty.mp4', 'video/mp4'), {
+        scope: 'library',
+      });
+      expect(modalityOf()).toBe('video');
+    });
+
+    it('stays video when the probe fails', async () => {
+      probeVideo.mockRejectedValue(new Error('ffprobe: invalid data'));
+      await service.upload(file('broken.mkv', 'video/x-matroska'), {
+        scope: 'library',
+      });
+      expect(modalityOf()).toBe('video');
+    });
+
+    it('is the only kind of upload that is probed', async () => {
+      await service.upload(file('a.mp3', 'audio/mpeg'), { scope: 'library' });
+      await service.upload(file('a.txt', 'text/plain'), { scope: 'library' });
+      expect(probeVideo).not.toHaveBeenCalled();
+    });
   });
 
   describe('reindex', () => {

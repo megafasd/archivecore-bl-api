@@ -85,6 +85,43 @@ export function recentSentFiles(
 }
 
 /**
+ * True when the last answer came from general knowledge: no excerpt went into
+ * it (no citations, used or not, were stored) and it names none of the chat's
+ * items (an inventory answer has no citations but lists the items).
+ *
+ * After such an answer, "can you explain that more simply?" means that answer.
+ * The router used to take "that" for the file sent earlier, and the file's
+ * chunks, as a pointed-at file, skipped the relevance cutoff: 15 of 19 chats
+ * in the 2026-11-30 QA run answered about the file instead.
+ */
+export function answeredWithoutFiles(
+  lastAnswer: { citations: unknown[]; content: string } | undefined,
+  itemNames: string[],
+): boolean {
+  if (!lastAnswer || lastAnswer.citations.length > 0) return false;
+  const content = lastAnswer.content.toLowerCase();
+  return !itemNames.some((name) => {
+    const full = name.toLowerCase();
+    const stem = full.replace(/\.[^.]+$/, '');
+    return (
+      content.includes(full) || (stem.length >= 4 && content.includes(stem))
+    );
+  });
+}
+
+/**
+ * Words with which a message points at something the user shared ("the
+ * photo", "my recording", "the file I sent"). Wider is safer: a match keeps
+ * the router's file pick, which is how every message was handled before.
+ */
+const FILE_WORDS =
+  /\b(files?|documents?|docs?|pdfs?|attachments?|attached|uploads?|uploaded|sent|shared|recordings?|audio|voice ?(notes?|memos?|mails?)|voicemails?|podcasts?|clips?|songs?|tracks?|lyrics|videos?|movies?|images?|pictures?|pics?|photos?|screenshots?|scans?|slides?|pages?|transcripts?|spreadsheets?|sheets?|notes?)\b/i;
+
+export function pointsAtFile(text: string): boolean {
+  return FILE_WORDS.test(text);
+}
+
+/**
  * Which retriever answers a message: hybrid search over the content, a
  * structured lookup of what the user has shared, or none.
  */

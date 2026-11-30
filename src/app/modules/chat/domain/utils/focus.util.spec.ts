@@ -1,6 +1,8 @@
 import {
+  answeredWithoutFiles,
   interleave,
   parseCondensed,
+  pointsAtFile,
   recentSentFiles,
   routerFiles,
 } from './focus.util';
@@ -195,4 +197,50 @@ describe('routerFiles', () => {
   it('is the earlier files alone when nothing is sent', () => {
     expect(routerFiles([], earlier)).toEqual(earlier);
   });
+});
+
+describe('answeredWithoutFiles', () => {
+  const names = ['ferry.mp3', 'Velora Oct SOA.pdf'];
+  it('is true for an answer with no citations that names no item', () => {
+    expect(
+      answeredWithoutFiles({ citations: [], content: 'Ottawa.' }, names),
+    ).toBe(true);
+  });
+  it('is false when anything was cited or used', () => {
+    expect(
+      answeredWithoutFiles({ citations: [{}], content: 'Ottawa.' }, names),
+    ).toBe(false);
+  });
+  it('is false for a list of the items (inventory), by full name or by name without extension', () => {
+    expect(
+      answeredWithoutFiles(
+        { citations: [], content: 'You have FERRY.MP3.' },
+        names,
+      ),
+    ).toBe(false);
+    expect(
+      answeredWithoutFiles(
+        { citations: [], content: 'One is Velora Oct SOA.' },
+        names,
+      ),
+    ).toBe(false);
+  });
+  it('is false with no earlier answer', () => {
+    expect(answeredWithoutFiles(undefined, names)).toBe(false);
+  });
+});
+
+describe('pointsAtFile', () => {
+  it.each([
+    'in the recording, who?',
+    'what about the photo',
+    'Summarize the file I sent',
+    'the video?',
+    'my voice note',
+  ])('is true for "%s"', (t) => expect(pointsAtFile(t)).toBe(true));
+  it.each([
+    'Can you explain that more simply?',
+    'And what about Australia?',
+    'tell me more',
+  ])('is false for "%s"', (t) => expect(pointsAtFile(t)).toBe(false));
 });
