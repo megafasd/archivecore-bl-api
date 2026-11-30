@@ -19,6 +19,8 @@ export type ChatStreamEvent =
 
 interface OllamaChatChunk {
   message?: { content?: string };
+  /** With "logprobs": true, one entry per generated token. */
+  logprobs?: { top_logprobs?: { token: string; logprob: number }[] }[];
   done: boolean;
   prompt_eval_count?: number;
   eval_count?: number;
@@ -155,6 +157,27 @@ export class OllamaService implements OnApplicationBootstrap {
       },
     });
     return (r.message?.content ?? '').trim();
+  }
+
+  /**
+   * The first token's top candidates and their log probabilities, for a
+   * one-word answer (Ollama 0.12.11+ returns logprobs). Empty when the
+   * server returns none.
+   */
+  async firstTokenCandidates(
+    prompt: string,
+  ): Promise<{ token: string; logprob: number }[]> {
+    const r = await this.request<OllamaChatChunk>('/api/chat', {
+      model: this.config.chatModel,
+      messages: [{ role: 'user', content: prompt }],
+      stream: false,
+      think: false,
+      keep_alive: this.config.keepAlive,
+      logprobs: true,
+      top_logprobs: 5,
+      options: { num_ctx: this.config.numCtx, num_predict: 1, temperature: 0 },
+    });
+    return r.logprobs?.[0]?.top_logprobs ?? [];
   }
 
   /**

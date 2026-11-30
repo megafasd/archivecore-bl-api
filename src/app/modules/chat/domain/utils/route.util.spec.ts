@@ -1,5 +1,10 @@
 import type { Condensed } from './focus.util';
-import { asksAboutChat, asksWhichKind, resolveRoute } from './route.util';
+import {
+  asksAboutChat,
+  asksAcrossFiles,
+  asksWhichKind,
+  resolveRoute,
+} from './route.util';
 
 const condensed = (over: Partial<Condensed> = {}): Condensed => ({
   route: 'content',
@@ -88,4 +93,20 @@ describe('asksAboutChat', () => {
     'Can you explain that more simply?',
     'What have you got on the budget?',
   ])('is false for "%s"', (t) => expect(asksAboutChat(t)).toBe(false));
+});
+
+describe('asksAcrossFiles', () => {
+  it.each([
+    'Which of them mentions a captain, and who is it?',
+    'Do any of these say when it opens?',
+    'Does each of the files have a date?',
+    'which of the recordings is longest',
+  ])('is true for "%s"', (t) => expect(asksAcrossFiles(t)).toBe(true));
+
+  it.each([
+    'Which file mentions a captain?',
+    'Who is the captain?',
+    'Which planet is the largest of them all?',
+    'Give me one of your tips',
+  ])('is false for "%s"', (t) => expect(asksAcrossFiles(t)).toBe(false));
 });

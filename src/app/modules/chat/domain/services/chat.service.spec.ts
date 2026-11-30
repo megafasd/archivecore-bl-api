@@ -120,6 +120,8 @@ describe('ChatService.answer', () => {
       refersTo?: string;
       /** The answer the model streams (default "Hello [1]"). */
       answerText?: string;
+      /** P(yes) the two familiarity probes return, in call order (default: none). */
+      familiarity?: number[];
     } = {},
   ) => {
     const created: { role: string; content: string }[] = [];
@@ -176,6 +178,17 @@ describe('ChatService.answer', () => {
         ),
       ),
       embedQuery: jest.fn().mockResolvedValue([0.1, 0.2]),
+      firstTokenCandidates: jest.fn((prompt: string) => {
+        const p = over.familiarity?.[prompt.startsWith('Is this') ? 0 : 1];
+        return Promise.resolve(
+          p === undefined
+            ? []
+            : [
+                { token: 'Yes', logprob: Math.log(p) },
+                { token: 'No', logprob: Math.log(1 - p) },
+              ],
+        );
+      }),
       // One direction per distinct text: only a repeated text is a duplicate.
       embedDocuments: jest.fn((texts: string[]) =>
         Promise.resolve(
@@ -337,6 +350,69 @@ describe('ChatService.answer', () => {
       '(Of the user’s files, song.txt mentions Heron, but none of what was found for this question answers it.',
     );
     expect(t.prompt()).not.toContain(NO_CONTEXT_NOTE);
+  });
+
+  it('answers from general knowledge when both probes say the question is general', async () => {
+    const t = setup({ rerank: [0.01, 0.01, 0.01], familiarity: [0.94, 0.95] });
+    const events = await t.run(
+      new AbortController().signal,
+      'Tell me about the Heron bird.',
+    );
+    expect(t.ollama.firstTokenCandidates).toHaveBeenCalledTimes(2);
+    expect(events.find((e) => e.event === 'retrieval')!.data.mentions).toEqual(
+      [],
+    );
+    expect(t.prompt()).toContain(NO_CONTEXT_NOTE);
+  });
+
+  describe('a word of a file name is the only link to the file', () => {
+    const quokka = {
+      id: 'q1',
+      filename: 'quokka-kitchen.mov',
+      conversationId: CONV,
+      scope: 'conversation',
+      status: 'ready',
+      modality: 'video',
+      chunkCount: 1,
+      createdAt: '2026-11-29T00:00:00Z',
+      error: '',
+    };
+
+    it('answers as general knowledge when both probes say so', async () => {
+      const t = setup({ attached: [quokka], familiarity: [0.94, 0.95] });
+      const events = await t.run(
+        new AbortController().signal,
+        'What is a quokka, the animal?',
+      );
+      expect(events.find((e) => e.event === 'retrieval')!.data.route).toBe(
+        'general',
+      );
+      expect(t.chunkService.searchChunks).not.toHaveBeenCalled();
+    });
+
+    it('stays on the file when a probe is unsure', async () => {
+      const t = setup({ attached: [quokka], familiarity: [0.26, 0.09] });
+      await t.run(
+        new AbortController().signal,
+        'What is the special at the quokka kitchen?',
+      );
+      expect(t.chunkService.searchChunks).toHaveBeenCalled();
+    });
+
+    it('does not probe when the message says which file ("the video")', async () => {
+      const t = setup({ attached: [quokka], familiarity: [0.94, 0.95] });
+      await t.run(
+        new AbortController().signal,
+        'What is a quokka in the video?',
+      );
+      expect(t.ollama.firstTokenCandidates).not.toHaveBeenCalled();
+    });
+  });
+
+  it('keeps the mention when either probe is unsure', async () => {
+    const t = setup({ rerank: [0.01, 0.01, 0.01], familiarity: [0.76, 0.34] });
+    await t.run(new AbortController().signal, 'Who leads the Heron project?');
+    expect(t.prompt()).toContain('song.txt mentions Heron');
   });
 
   it('a name held in passing (reranker score below the floor) is no mention', async () => {
@@ -887,6 +963,76 @@ describe('ChatService.answer', () => {
         'What did you say about the recipe?',
       );
       expect(t.chunkService.searchChunks).toHaveBeenCalled();
+    });
+  });
+
+  describe('a question across the files sent in this chat', () => {
+    const att = (id: string, filename: string) => ({
+      id,
+      filename,
+      conversationId: CONV,
+      scope: 'conversation',
+      status: 'ready',
+      modality: 'audio',
+      chunkCount: 1,
+      createdAt: '2026-11-29T00:00:00Z',
+      error: '',
+    });
+    const lib = {
+      ...att('lib1', 'orchid.mp4'),
+      scope: 'library',
+      conversationId: '',
+    };
+    const hitIn = (doc: string, filename: string) => ({
+      ...chunkHit(`${doc}-1`, `Captain in ${filename}`, 0.9),
+      chunk: { ...chunkHit('', '', 0).chunk, id: `${doc}-1`, documentId: doc },
+      filename,
+    });
+    const search = () =>
+      jest.fn((q: { documentIds: string[] }) =>
+        Promise.resolve(
+          q.documentIds.length === 1
+            ? [hitIn(q.documentIds[0], `${q.documentIds[0]}.mp3`)]
+            : [hitIn('lib1', 'orchid.mp4'), hitIn('a', 'a.mp3')],
+        ),
+      );
+
+    it('searches each of them, leaves the library out, and asks for every match', async () => {
+      const t = setup({
+        attached: [att('a', 'a.mp3'), att('b', 'b.mp3'), att('c', 'c.mp3')],
+        docs: [lib],
+        search: search(),
+      });
+      const events = await t.run(
+        new AbortController().signal,
+        'Which of them mentions a captain?',
+      );
+      const focused = (
+        t.chunkService.searchChunks.mock.calls as [{ documentIds: string[] }][]
+      )
+        .filter(([q]) => q.documentIds.length === 1)
+        .map(([q]) => q.documentIds[0])
+        .sort();
+      expect(focused).toEqual(['a', 'b', 'c']);
+      const used = events
+        .find((e) => e.event === 'retrieval')!
+        .data.hits.filter((h) => h.n !== null)
+        .map((h) => h.filename);
+      expect(used).not.toContain('orchid.mp4');
+      expect(t.prompt()).toContain('name every one that answers the question');
+    });
+
+    it('is an ordinary question when the chat has only one file', async () => {
+      const t = setup({
+        attached: [att('a', 'a.mp3')],
+        docs: [lib],
+        search: search(),
+      });
+      await t.run(
+        new AbortController().signal,
+        'Which of them mentions a captain?',
+      );
+      expect(t.prompt()).not.toContain('name every one');
     });
   });
 

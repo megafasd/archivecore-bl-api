@@ -50,3 +50,24 @@ const ABOUT_CHAT = [
 export function asksAboutChat(text: string): boolean {
   return ABOUT_CHAT.some((re) => re.test(text));
 }
+
+/**
+ * A question across the files sent in this chat ("which of them mentions a
+ * captain?", "do any of these say when it opens?"). Each of the chat's files
+ * is searched, not the shared library: asked over four attachments, the
+ * search found a library video's "Captain Drizzle" and missed the attached
+ * video's captain (QA run, 2026-11-30).
+ */
+const ACROSS_FILES =
+  /\b(which|any|each|all|both|either|none|neither)\s+of\s+(them|these|those|the\s+(files|attachments|ones|recordings|videos|images|photos|pictures|documents))\b/i;
+
+export function asksAcrossFiles(text: string): boolean {
+  return ACROSS_FILES.test(text);
+}
+
+/** Files of this chat searched one by one for such a question, at most. */
+export const ACROSS_FILES_MAX = 6;
+
+/** Small models stop at the first match; ask for every one. */
+export const ACROSS_FILES_INSTRUCTION =
+  'Check each of the files the user sent and name every one that answers the question, not just the first.';

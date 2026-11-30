@@ -52,6 +52,12 @@ import {
   withPictures,
 } from '../utils/prompt-builder.util';
 import { cleanAnswer } from '../utils/answer-cleanup.util';
+import {
+  ENCYCLOPEDIA_PROBE,
+  GENERAL_ONLY_PROBE,
+  isGeneralKnowledge,
+  yesShare,
+} from '../utils/familiarity.util';
 import { applyOverrides, expandWithOverrides } from '../utils/override.util';
 import {
   answerSupports,
@@ -62,7 +68,10 @@ import {
   selectRelevant,
 } from '../utils/relevance.util';
 import {
+  ACROSS_FILES_INSTRUCTION,
+  ACROSS_FILES_MAX,
   asksAboutChat,
+  asksAcrossFiles,
   asksWhichKind,
   resolveRoute,
 } from '../utils/route.util';
@@ -211,8 +220,17 @@ export class ChatService extends IChatService {
     // used no files: a file the router picks (or names in its rewrite) is not
     // forced into the prompt. It can still come in through the search, like
     // any file, if it passes the relevance check.
+    // "Which of them mentions a captain?": every file sent in this chat.
+    const chatFileIds = searchable
+      .filter((d) => d.scope === 'conversation')
+      .map((d) => d.id);
+    const acrossFiles =
+      asksAcrossFiles(text) &&
+      chatFileIds.length > 1 &&
+      chatFileIds.length <= ACROSS_FILES_MAX;
     const loose =
       afterGeneral &&
+      !acrossFiles &&
       attachments.length === 0 &&
       typedNames.length === 0 &&
       !pointsAtFile(text, chatFileNames);
@@ -253,7 +271,11 @@ export class ChatService extends IChatService {
       ]),
     ];
     const routed = resolveRoute(condensed, {
-      pointedAt: [...attachmentIds, ...named],
+      pointedAt: [
+        ...attachmentIds,
+        ...named,
+        ...(acrossFiles ? chatFileIds : []),
+      ],
     });
 
     // Files the user points at: sent with this message, named in it, or matched
@@ -263,8 +285,13 @@ export class ChatService extends IChatService {
         ...attachments.map((a) => a.documentId),
         ...named,
         ...(condensed.fileId ? [condensed.fileId] : []),
+        ...(acrossFiles ? chatFileIds : []),
       ]),
     ];
+    if (acrossFiles)
+      this.logger.log(
+        `a question across this chat's ${chatFileIds.length} files: each is searched, the library is not`,
+      );
 
     // 2-3. Content route: embed the query and run hybrid search over the library and
     //      this chat's attachments, plus a search limited to the files the user points at.
@@ -279,16 +306,35 @@ export class ChatService extends IChatService {
       attachments.length === 0 &&
       typedNames.length === 0 &&
       !pointsAtFile(text, chatFileNames);
-    const route: Route = aboutChat
-      ? 'general'
-      : asksWhichKind(text)
-        ? 'inventory'
-        : routed;
+    // "What is a quokka, the animal?" with qa-quokka-kitchen.mov in the chat:
+    // a word of a file's name is the only link to the file. If the model is
+    // confident it is general knowledge (familiarity.util), it is answered as
+    // such instead of from the file ("I couldn't find what a quokka is in
+    // your files"). Only for such messages are the probes run.
+    const nameOnly =
+      !aboutChat &&
+      !acrossFiles &&
+      attachments.length === 0 &&
+      typedNames.length === 0 &&
+      !pointsAtFile(text) &&
+      pointsAtFile(text, chatFileNames);
+    const generalByName =
+      nameOnly &&
+      routed !== 'inventory' &&
+      (await this.isGeneralKnowledge(text));
+    const route: Route =
+      aboutChat || generalByName
+        ? 'general'
+        : asksWhichKind(text)
+          ? 'inventory'
+          : routed;
     if (route !== routed)
       this.logger.log(
         aboutChat
           ? 'asks about this chat: answered from the chat'
-          : 'asks which item is of a kind: answered from the list',
+          : generalByName
+            ? 'a file name shares a word, but the question is general knowledge'
+            : 'asks which item is of a kind: answered from the list',
       );
     let hits: SearchHit[] = [];
     let focusHits: SearchHit[] = [];
@@ -308,7 +354,7 @@ export class ChatService extends IChatService {
               )
               .map((d) => d.id)
           : []),
-        ...(libraryOff
+        ...(libraryOff || acrossFiles
           ? searchable.filter((d) => d.scope === 'library').map((d) => d.id)
           : []),
       ]);
@@ -395,7 +441,7 @@ export class ChatService extends IChatService {
     // question's names or codes ("Glimmerfax" in the handbook, which says
     // nothing about dental insurance): tell the model so, rather than that
     // nothing shared is relevant (see mentionedFiles).
-    const mentions: Mention[] =
+    let mentions: Mention[] =
       route === 'content' && merged.relevant.length === 0
         ? mentionedFiles(
             keywordTerms,
@@ -410,6 +456,14 @@ export class ChatService extends IChatService {
             })),
           )
         : [];
+    // "What is a quokka?" with "Quokka Kitchen" in a file: if the model is
+    // confident the question is general knowledge, it is answered as such.
+    if (mentions.length && (await this.isGeneralKnowledge(text))) {
+      this.logger.log(
+        `no excerpts; files mention ${mentions.map((m) => m.terms.join(', ')).join('; ')}, but the question is general knowledge`,
+      );
+      mentions = [];
+    }
     if (mentions.length)
       this.logger.log(
         `no excerpts; files mention ${mentions.map((m) => `${m.terms.join(', ')}: ${m.filename}`).join('; ')}`,
@@ -436,6 +490,9 @@ export class ChatService extends IChatService {
       instructions: [
         ...unreadableInstructions(unreadable),
         ...correctionInstructions(condensed),
+        ...(acrossFiles && route === 'content'
+          ? [ACROSS_FILES_INSTRUCTION]
+          : []),
       ],
       system: systemPrompt(personality),
       history: freshGeneral ? history.slice(-2) : history,
@@ -723,6 +780,21 @@ export class ChatService extends IChatService {
       hits = hits.map((h) =>
         unreadable.has(h.chunkId) ? { ...h, hasFrame: false } : h,
       );
+    }
+  }
+
+  /** Both familiarity probes (familiarity.util); any failure counts as no. */
+  private async isGeneralKnowledge(question: string): Promise<boolean> {
+    try {
+      const [encyclopedia, generalOnly] = await Promise.all(
+        [ENCYCLOPEDIA_PROBE(question), GENERAL_ONLY_PROBE(question)].map(
+          async (p) => yesShare(await this.ollama.firstTokenCandidates(p)),
+        ),
+      );
+      return isGeneralKnowledge(encyclopedia, generalOnly);
+    } catch (e) {
+      this.logger.warn(`familiarity probe failed: ${(e as Error).message}`);
+      return false;
     }
   }
 
