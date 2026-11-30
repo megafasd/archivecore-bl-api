@@ -45,6 +45,7 @@ import {
   scannedPages,
 } from '../utils/extract-text.util';
 import { planScenes, segmentsByScene } from '../utils/video-scenes.util';
+import { fileVocabulary } from '../utils/file-vocabulary.util';
 
 /** A chunk ready to embed. Timeline fields are -1 for text documents. */
 export interface PreparedChunk {
@@ -506,7 +507,10 @@ export class IngestionPipelineService extends IIngestionPipelineService {
       status: 'transcribing',
       message: 'Running Whisper',
     });
-    const t = await this.whisper.transcribe(wav);
+    const t = await this.whisper.transcribe(
+      wav,
+      fileVocabulary(doc.filename, doc.note),
+    );
     if (t.dropped.length > 0) {
       for (const d of t.dropped) {
         this.logger.warn(

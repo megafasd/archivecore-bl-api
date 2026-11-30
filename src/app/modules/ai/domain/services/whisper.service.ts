@@ -86,7 +86,14 @@ export class WhisperService {
     }
   }
 
-  async transcribe(wavPath: string): Promise<Transcript> {
+  /**
+   * @param vocabulary words to spell as the user does (fileVocabulary), sent
+   *   as hotwords together with WHISPER_PROMPT's; the prompt stays global.
+   */
+  async transcribe(
+    wavPath: string,
+    vocabulary: string[] = [],
+  ): Promise<Transcript> {
     await this.ensureModel();
     const form = new FormData();
     form.append('file', await openAsBlob(wavPath), basename(wavPath));
@@ -95,11 +102,14 @@ export class WhisperService {
     form.append('timestamp_granularities[]', 'segment');
     form.append('timestamp_granularities[]', 'word');
     if (this.config.whisperPrompt) {
-      // `prompt` conditions the decoder (mostly the first 30 s window);
-      // `hotwords` biases every window towards these spellings.
+      // `prompt` conditions the decoder (mostly the first 30 s window).
       form.append('prompt', this.config.whisperPrompt);
-      form.append('hotwords', this.config.whisperPrompt);
     }
+    // `hotwords` biases every window towards these spellings.
+    const hotwords = [this.config.whisperPrompt, ...vocabulary]
+      .filter(Boolean)
+      .join(', ');
+    if (hotwords) form.append('hotwords', hotwords);
 
     const res = await this.call(
       `${this.config.whisperUrl}/v1/audio/transcriptions`,
