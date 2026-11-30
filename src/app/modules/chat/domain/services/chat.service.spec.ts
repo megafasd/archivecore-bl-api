@@ -118,6 +118,8 @@ describe('ChatService.answer', () => {
       routerFile?: string;
       /** What the router says the message refers to (default "new_question"). */
       refersTo?: string;
+      /** The answer the model streams (default "Hello [1]"). */
+      answerText?: string;
     } = {},
   ) => {
     const created: { role: string; content: string }[] = [];
@@ -187,7 +189,7 @@ describe('ChatService.answer', () => {
       ),
       chatStream: jest.fn(async function* (messages: { content: string }[]) {
         streamed = messages;
-        yield { type: 'token', text: 'Hello [1]' };
+        yield { type: 'token', text: over.answerText ?? 'Hello [1]' };
         yield { type: 'done', promptTokens: 100, completionTokens: 2 };
       }),
     };
@@ -751,6 +753,63 @@ describe('ChatService.answer', () => {
       await t.run(new AbortController().signal, 'Summarize it');
       expect(focusSearched(t)).toBe(true);
     });
+  });
+
+  describe('an answer that wrote no [n]', () => {
+    const hits = () =>
+      jest
+        .fn()
+        .mockResolvedValue([
+          chunkHit('k1', 'Monthly rent: 1,985 dollars, due on the 3rd', 0.9),
+          chunkHit('k2', 'Codename HERON-42 for the launch', 0.9),
+        ]);
+    const citedOf = (t: { created: { role: string }[] }) =>
+      (
+        JSON.parse(
+          (t.created.at(-1) as unknown as { citationsJson: string })
+            .citationsJson,
+        ) as { n: number; cited: boolean; snippet: string }[]
+      )
+        .filter((c) => c.cited)
+        .map((c) => c.snippet);
+
+    it('marks cited the chunks whose numbers or names it repeats', async () => {
+      const t = setup({
+        search: hits(),
+        answerText: 'The rent is 1,985 dollars.',
+      });
+      await t.run();
+      expect(citedOf(t)).toEqual([
+        'Monthly rent: 1,985 dollars, due on the 3rd',
+      ]);
+    });
+
+    it('marks nothing when it repeats none (the UI then shows them all)', async () => {
+      const t = setup({ search: hits(), answerText: 'I am not sure.' });
+      await t.run();
+      expect(citedOf(t)).toEqual([]);
+    });
+
+    it('leaves an answer that cites something as it is', async () => {
+      const t = setup({
+        search: hits(),
+        answerText: 'Codename HERON-42 [2]; rent 1,985.',
+      });
+      await t.run();
+      expect(citedOf(t)).toEqual(['Codename HERON-42 for the launch']);
+    });
+  });
+
+  it('answers "which file was the video?" from the list of shared items', async () => {
+    const t = setup();
+    const events = await t.run(
+      new AbortController().signal,
+      'Which file was the video?',
+    );
+    expect(events.find((e) => e.event === 'retrieval')!.data.route).toBe(
+      'inventory',
+    );
+    expect(t.chunkService.searchChunks).not.toHaveBeenCalled();
   });
 
   it('tells the model when a file sent with the message could not be read', async () => {

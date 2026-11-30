@@ -1,5 +1,5 @@
 import type { Condensed } from './focus.util';
-import { resolveRoute } from './route.util';
+import { asksWhichKind, resolveRoute } from './route.util';
 
 const condensed = (over: Partial<Condensed> = {}): Condensed => ({
   route: 'content',
@@ -52,4 +52,21 @@ describe('resolveRoute', () => {
       ),
     ).toBe('content');
   });
+});
+
+describe('asksWhichKind', () => {
+  it.each([
+    'Which file was the video?',
+    'which one is a recording?',
+    'Which of these are photos?',
+    'which of my files is the PDF',
+  ])('is true for "%s"', (t) => expect(asksWhichKind(t)).toBe(true));
+
+  it.each([
+    'Which file mentions a captain?',
+    'Which video talks about the budget?',
+    'What is in the video?',
+    'which is better, tea or coffee?',
+    'Which planet is the largest?',
+  ])('is false for "%s"', (t) => expect(asksWhichKind(t)).toBe(false));
 });

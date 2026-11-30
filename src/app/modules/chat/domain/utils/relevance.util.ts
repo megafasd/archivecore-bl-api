@@ -160,6 +160,40 @@ export function distinctiveTerms(...texts: string[]): string[] {
   return [...out];
 }
 
+/** Label words of stored chunks ("Speech:", "On screen:"), never evidence. */
+const CHUNK_LABELS = new Set([
+  'speech',
+  'delivery',
+  'tone',
+  'on',
+  'screen',
+  'file',
+  'page',
+]);
+
+const comparable = (text: string) =>
+  ` ${text
+    .toLowerCase()
+    .replace(/(\d),(\d)/g, '$1$2')
+    .replace(/[^\p{L}\p{N}.]+/gu, ' ')} `;
+
+/**
+ * True when the answer repeats a distinctive term of the chunk (a number, a
+ * code or a name: "23.75", "ZX482", "Augustin"). Used only for an answer that
+ * wrote no [n] at all, which a small model often does (24 of 76 grounded
+ * answers in the 2026-11-30 QA run): the chunks it drew on are then marked
+ * cited, instead of every chunk it was given. Post-hoc attribution, as in
+ * the citation literature; ordinary words never count.
+ */
+export function answerSupports(answer: string, chunk: string): boolean {
+  const text = comparable(answer);
+  return distinctiveTerms(chunk).some((term) => {
+    const t = comparable(term).trim().replace(/\.+$/, '');
+    if (t.length < 2 || CHUNK_LABELS.has(t)) return false;
+    return text.includes(` ${t} `) || text.includes(` ${t}. `);
+  });
+}
+
 /** Files listed in the no-excerpt note, at most. */
 export const MAX_MENTIONED_FILES = 3;
 

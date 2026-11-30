@@ -54,13 +54,14 @@ import {
 import { cleanAnswer } from '../utils/answer-cleanup.util';
 import { applyOverrides, expandWithOverrides } from '../utils/override.util';
 import {
+  answerSupports,
   distinctiveTerms,
   fuseHitLists,
   type Mention,
   mentionedFiles,
   selectRelevant,
 } from '../utils/relevance.util';
-import { resolveRoute } from '../utils/route.util';
+import { asksWhichKind, resolveRoute } from '../utils/route.util';
 import { namedItems } from '../utils/named-items.util';
 import { applyCorrection, isConfident } from '../utils/apply-correction.util';
 import {
@@ -269,7 +270,10 @@ export class ChatService extends IChatService {
     //      General route: no retrieval. (Letting the similarity search overrule a
     //      "general" decision was tried and rejected: greetings and haiku requests
     //      clear the cutoff against song lyrics, so the router is the better judge.)
-    const route = routed;
+    // "Which file was the video?" is about the kind of item: the list answers it.
+    const route: Route = asksWhichKind(text) ? 'inventory' : routed;
+    if (route !== routed)
+      this.logger.log('asks which item is of a kind: answered from the list');
     let hits: SearchHit[] = [];
     let focusHits: SearchHit[] = [];
     let rerank: Map<string, number> | null = null;
@@ -466,7 +470,11 @@ export class ChatService extends IChatService {
 
     // Without copied picture labels and citation numbers that point at no excerpt.
     answer = cleanAnswer(answer, new Set(prompt.used.map((h) => h.n)));
-    const citations = prompt.used.map((h) => toCitation(h, answer));
+    const citations = supportedWhenUncited(
+      prompt.used.map((h) => toCitation(h, answer)),
+      prompt.used,
+      answer,
+    );
     const saved = await this.messageService.createMessage({
       conversationId,
       role: 'assistant',
@@ -1219,6 +1227,26 @@ function toContextHit(h: SearchHit): ContextHit {
     note: h.note,
     edited: c.edited,
   };
+}
+
+/**
+ * An answer that wrote no [n] at all: the chunks whose numbers, codes or
+ * names it repeats count as cited (the UI shows those), instead of every
+ * chunk it was given. If none match, nothing changes and the UI falls back
+ * to all of them, as before. An answer that cites anything is left as is.
+ */
+function supportedWhenUncited(
+  citations: Citation[],
+  used: NumberedHit[],
+  answer: string,
+): Citation[] {
+  if (citations.some((c) => c.cited)) return citations;
+  return citations.map((c) => {
+    const hit = used.find((h) => h.n === c.n);
+    return hit && answerSupports(answer, hit.content)
+      ? { ...c, cited: true }
+      : c;
+  });
 }
 
 function toCitation(h: NumberedHit, answer: string): Citation {

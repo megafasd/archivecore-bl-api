@@ -1,4 +1,5 @@
 import {
+  answerSupports,
   distinctiveTerms,
   fuseHitLists,
   MAX_MENTIONED_FILES,
@@ -339,5 +340,52 @@ describe('mentionedFiles', () => {
     ).toEqual([
       { filename: 'uat-glimmerfax-handbook.md', terms: ['Glimmerfax'] },
     ]);
+  });
+});
+
+describe('answerSupports', () => {
+  it('matches a number, a code or a name the answer repeats', () => {
+    expect(
+      answerSupports(
+        'The total is $23.75.',
+        'MARIGOLD CAFE Table 9 TOTAL 23.75 USD',
+      ),
+    ).toBe(true);
+    expect(
+      answerSupports('Your flight is ZX482.', 'FLIGHT ZX482 to REYKJAVIK'),
+    ).toBe(true);
+    expect(
+      answerSupports(
+        'The tenant is Augustin Pell.',
+        'Lease Agreement Tenant: Augustin Pell Unit: 12C',
+      ),
+    ).toBe(true);
+    expect(
+      answerSupports('Rent is 1985 dollars', 'Monthly rent: 1,985 dollars'),
+    ).toBe(true);
+  });
+
+  it('does not match on ordinary words, single digits or chunk labels', () => {
+    expect(
+      answerSupports('The bakery opens early.', 'the bakery opens at dawn'),
+    ).toBe(false);
+    expect(answerSupports('It serves 6 people.', 'Serves 6. Total time')).toBe(
+      false,
+    );
+    expect(
+      answerSupports(
+        'The tone is calm and the speech is short.',
+        'Speech: hello there Tone: calm',
+      ),
+    ).toBe(false);
+  });
+
+  it('does not match a term the answer does not contain', () => {
+    expect(
+      answerSupports(
+        'The capital of Canada is Ottawa.',
+        'CINNABON ALABANG TOWN CENTER 215.00 LAZADA PHILS',
+      ),
+    ).toBe(false);
   });
 });
