@@ -15,9 +15,7 @@ describe('namedItems', () => {
     expect(
       namedItems('what are the key points of velora oct soa?', docs),
     ).toEqual(['soa']);
-    expect(namedItems('Tell me about "Paper Lantern"', docs)).toEqual([
-      'song',
-    ]);
+    expect(namedItems('Tell me about "Paper Lantern"', docs)).toEqual(['song']);
     expect(namedItems('what is tidepool about?', docs)).toEqual(['vid']);
   });
 
@@ -55,10 +53,12 @@ describe('namedItems', () => {
     ];
 
     it('finds a song by its title or its artist alone', () => {
-      expect(
-        namedItems('what are the lyrics of Quiet Harbor?', songs),
-      ).toEqual(['et']);
-      expect(namedItems('which song is by The Tidewells?', songs)).toEqual(['et']);
+      expect(namedItems('what are the lyrics of Quiet Harbor?', songs)).toEqual(
+        ['et'],
+      );
+      expect(namedItems('which song is by The Tidewells?', songs)).toEqual([
+        'et',
+      ]);
       expect(namedItems('play quiet harbor - the tidewells', songs)).toEqual([
         'et',
       ]);
