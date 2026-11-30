@@ -33,6 +33,7 @@ import {
   interleave,
   parseCondensed,
   pointsAtFile,
+  REFERENTS,
   recentSentFiles,
   routerFiles,
   Route,
@@ -96,6 +97,10 @@ const CONDENSE_PROMPT = `First choose a route for the user's latest message:
 - "inventory": it asks what the user has shared or uploaded: which items, how many, what kinds, the newest or longest one (for example "what files do I have?", "how many recordings are there?", "list my documents").
 - "general": only greetings, thanks, small talk, creative writing or arithmetic (for example "hi", "thanks!", "write a haiku about rain", "what is 12 times 7?").
 - "content": everything else, including any question about facts, people, names, dates, numbers, codes, projects or policies, because the shared material may answer it (for example "what does the policy say about sick leave?", "summarize the song", "who leads the rollout?", "what is the codename of the launch?"). When unsure, choose "content".
+Then say what the latest message refers to:
+- "previous_answer": it asks about the assistant's last answer itself: to rephrase, simplify, shorten, expand, continue or explain it, or why it said so (for example "can you explain that more simply?", "tell me more", "why?", "say it shorter").
+- "file": it asks about one of the user's files or what is in them.
+- "new_question": anything else, including a new question that can be understood on its own.
 Then rewrite the user's latest message as one standalone search query that can be understood without the conversation.
 Resolve pronouns and references using the conversation. Keep names, numbers and key terms.
 Also say which of the files the user recently sent the latest message is about, or "none".
@@ -104,7 +109,7 @@ A file marked "(sent with the latest message)" is the one "this file", "this pic
 An assistant line marked ${GENERAL_ANSWER_MARK} used none of the user's files: right after it, "that", "it", "this" or "explain more" mean that answer, so rewrite the query about that answer's subject and choose file "none", unless the latest message names or describes a file.
 If the latest message corrects what a file says (for example a misheard lyric or word), set "corrects_file" to true, "right" to the user's corrected wording and "wrong" to the wrong words as the assistant or the transcript had them; use a few words of context on both so the phrase is unique (for example "top of my mind" and "top of my lip"). Otherwise set "corrects_file" to false and leave both empty.
 If the latest message states a fact about a file (artist, title, speaker, date), set "fact" to a short "Label: value" note using the user's words, such as "Artist: <name>". Otherwise leave it empty.
-Reply as JSON: {"route": "content" | "inventory" | "general", "corrects_file": true or false, "wrong": "...", "right": "...", "fact": "...", "query": "...", "file": "<file name>" or "none"}.`;
+Reply as JSON: {"route": "content" | "inventory" | "general", "refers_to": "new_question" | "previous_answer" | "file", "corrects_file": true or false, "wrong": "...", "right": "...", "fact": "...", "query": "...", "file": "<file name>" or "none"}.`;
 
 @Injectable()
 export class ChatService extends IChatService {
@@ -202,13 +207,35 @@ export class ChatService extends IChatService {
       afterGeneral &&
       attachments.length === 0 &&
       typedNames.length === 0 &&
-      !pointsAtFile(text);
+      !pointsAtFile(
+        text,
+        searchable
+          .filter((d) => d.scope === 'conversation')
+          .map((d) => d.filename),
+      );
+    // In a loose follow-up the router's referent decides the rest:
+    //   previous_answer ("explain that more simply"): about the general answer
+    //     itself, so it is answered as general, with no retrieval;
+    //   file ("who is the tenant?"): this chat's attachments are searched, the
+    //     shared library is not (a bank statement matched "how to calculate
+    //     15% of 80" in the QA run);
+    //   new_question: searched as before.
+    // Outside a loose follow-up the referent changes nothing.
+    const aboutAnswer = loose && routerOut.refersTo === 'previous_answer';
+    const libraryOff = loose && routerOut.refersTo === 'file';
     const condensed: Condensed = loose
-      ? { ...routerOut, fileId: null }
+      ? {
+          ...routerOut,
+          fileId: null,
+          ...(aboutAnswer ? { route: 'general' as const } : {}),
+        }
       : routerOut;
-    if (loose && routerOut.fileId)
+    if (loose)
       this.logger.log(
-        'router file pick not forced: the last answer used no files and the message points at none',
+        `loose follow-up (last answer used no files), refers to ${routerOut.refersTo}` +
+          (routerOut.fileId ? '; router file pick not forced' : '') +
+          (aboutAnswer ? '; answered as general' : '') +
+          (libraryOff ? '; library left out' : ''),
       );
     const query = history.length ? condensed.query : text;
     // Items the message names ("Summarize Velora Oct SOA.pdf"), as typed and as
@@ -252,16 +279,19 @@ export class ChatService extends IChatService {
       // chat's other attachments are not what it is about. An earlier photo
       // came in beside the one sent, picture and all.
       const pointing = attachments.length > 0 || named.length > 0;
-      const elsewhere = new Set(
-        pointing
+      const elsewhere = new Set([
+        ...(pointing
           ? searchable
               .filter(
                 (d) =>
                   d.scope === 'conversation' && !focusFileIds.includes(d.id),
               )
               .map((d) => d.id)
-          : [],
-      );
+          : []),
+        ...(libraryOff
+          ? searchable.filter((d) => d.scope === 'library').map((d) => d.id)
+          : []),
+      ]);
       ({ hits, focusHits, rerank } = await this.search(
         query,
         text,
@@ -867,6 +897,7 @@ export class ChatService extends IChatService {
             type: 'object',
             properties: {
               route: { type: 'string', enum: [...ROUTES] },
+              refers_to: { type: 'string', enum: [...REFERENTS] },
               corrects_file: { type: 'boolean' },
               wrong: { type: 'string' },
               right: { type: 'string' },
@@ -876,6 +907,7 @@ export class ChatService extends IChatService {
             },
             required: [
               'route',
+              'refers_to',
               'corrects_file',
               'wrong',
               'right',
@@ -897,6 +929,7 @@ export class ChatService extends IChatService {
         fileId: null,
         correction: null,
         fact: null,
+        refersTo: 'new_question',
       };
     }
   }

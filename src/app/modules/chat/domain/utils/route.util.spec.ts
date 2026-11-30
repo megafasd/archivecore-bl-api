@@ -7,6 +7,7 @@ const condensed = (over: Partial<Condensed> = {}): Condensed => ({
   fileId: null,
   correction: null,
   fact: null,
+  refersTo: 'new_question',
   ...over,
 });
 const none = { pointedAt: [] };

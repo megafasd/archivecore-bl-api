@@ -117,8 +117,25 @@ export function answeredWithoutFiles(
 const FILE_WORDS =
   /\b(files?|documents?|docs?|pdfs?|attachments?|attached|uploads?|uploaded|sent|shared|recordings?|audio|voice ?(notes?|memos?|mails?)|voicemails?|podcasts?|clips?|songs?|tracks?|lyrics|videos?|movies?|images?|pictures?|pics?|photos?|screenshots?|scans?|slides?|pages?|transcripts?|spreadsheets?|sheets?|notes?)\b/i;
 
-export function pointsAtFile(text: string): boolean {
-  return FILE_WORDS.test(text);
+/** Words of four letters or more, lowercase, a plural "s" dropped. */
+const words = (text: string) =>
+  (text.toLowerCase().match(/\p{L}{4,}/gu) ?? []).map((w) =>
+    w.length > 4 && w.endsWith('s') ? w.slice(0, -1) : w,
+  );
+
+/**
+ * True when the message names or describes a file: a file word ("the
+ * photo", "my recording"), or a word of one of this chat's file names ("back
+ * to the lease" for qa-cinderpine-lease.pdf, "the receipt" for
+ * cafe-receipt.jpg). The file-name check was added after "Back to the lease:
+ * are dogs allowed?" counted as loose and was answered without the lease.
+ */
+export function pointsAtFile(text: string, fileNames: string[] = []): boolean {
+  if (FILE_WORDS.test(text)) return true;
+  const typed = new Set(words(text));
+  return fileNames.some((name) =>
+    words(name.replace(/\.[^.]+$/, '')).some((w) => typed.has(w)),
+  );
 }
 
 /**
@@ -127,6 +144,16 @@ export function pointsAtFile(text: string): boolean {
  */
 export const ROUTES = ['content', 'inventory', 'general'] as const;
 export type Route = (typeof ROUTES)[number];
+
+/**
+ * What the latest message refers to, as the router reads it. Multi-turn RAG
+ * work (SemEval-2026 Task 8, MTRAG-UN) separates standalone questions from
+ * ones that depend on the conversation; here it decides only one case: a
+ * follow-up to a general-knowledge answer that asks about that answer
+ * ("explain that more simply") is answered without the user's files.
+ */
+export const REFERENTS = ['new_question', 'previous_answer', 'file'] as const;
+export type Referent = (typeof REFERENTS)[number];
 
 export interface Condensed {
   /** The router's choice; 'content' (today's pipeline) when unsure. */
@@ -138,6 +165,8 @@ export interface Condensed {
   correction: { wrong: string; right: string } | null;
   /** A fact the user stated about a file, as a short note ("Artist: Ivo Brandt"). */
   fact: string | null;
+  /** What the message refers to; 'new_question' (no effect) when unsure. */
+  refersTo: Referent;
 }
 
 const NONE: Omit<Condensed, 'query'> = {
@@ -145,6 +174,7 @@ const NONE: Omit<Condensed, 'query'> = {
   fileId: null,
   correction: null,
   fact: null,
+  refersTo: 'new_question',
 };
 
 /**
@@ -176,6 +206,7 @@ export function parseCondensed(
   try {
     const parsed = JSON.parse(reply) as {
       route?: unknown;
+      refers_to?: unknown;
       corrects_file?: unknown;
       query?: unknown;
       file?: unknown;
@@ -197,6 +228,7 @@ export function parseCondensed(
     const route = ROUTES.find((r) => r === parsed.route) ?? 'content';
     return {
       route,
+      refersTo: REFERENTS.find((r) => r === parsed.refers_to) ?? 'new_question',
       query,
       fileId: file?.documentId ?? null,
       // A correction needs at least the right wording; the wrong one can be inferred.

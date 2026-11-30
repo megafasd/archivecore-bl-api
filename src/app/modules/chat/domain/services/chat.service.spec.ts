@@ -116,6 +116,8 @@ describe('ChatService.answer', () => {
       past?: object[];
       /** The file the router picks (default "none"). */
       routerFile?: string;
+      /** What the router says the message refers to (default "new_question"). */
+      refersTo?: string;
     } = {},
   ) => {
     const created: { role: string; content: string }[] = [];
@@ -167,6 +169,7 @@ describe('ChatService.answer', () => {
                 fact: '',
                 query: 'q',
                 file: over.routerFile ?? 'none',
+                refers_to: over.refersTo ?? 'new_question',
               }),
         ),
       ),
@@ -605,6 +608,106 @@ describe('ChatService.answer', () => {
         'Can you explain that more simply?',
       );
       expect(focusSearched(t)).toBe(false);
+    });
+
+    const lib = {
+      id: 'lib1',
+      filename: 'statement.pdf',
+      scope: 'library',
+      status: 'ready',
+      modality: 'text',
+      chunkCount: 3,
+      createdAt: '2026-11-29T00:00:00Z',
+      error: '',
+    };
+    const hitIn = (doc: string, filename: string) => ({
+      ...chunkHit(`${doc}-1`, `text of ${filename}`, 0.9),
+      chunk: { ...chunkHit('', '', 0).chunk, id: `${doc}-1`, documentId: doc },
+      filename,
+    });
+    const usedFiles = (events: AnswerEvent[]) =>
+      events
+        .find((e) => e.event === 'retrieval')!
+        .data.hits.filter((h) => h.n !== null)
+        .map((h) => h.filename);
+
+    it('answers "explain that" about the general answer as general, with no search', async () => {
+      const t = setup({
+        attached: [ferry],
+        docs: [lib],
+        past: general,
+        routerFile: 'ferry.mp3',
+        refersTo: 'previous_answer',
+      });
+      const events = await t.run(
+        new AbortController().signal,
+        'Can you explain that more simply?',
+      );
+      expect(t.chunkService.searchChunks).not.toHaveBeenCalled();
+      expect(events.find((e) => e.event === 'retrieval')!.data.route).toBe(
+        'general',
+      );
+    });
+
+    it('searches this chat’s files but not the library when it refers to a file', async () => {
+      const t = setup({
+        attached: [ferry],
+        docs: [lib],
+        past: general,
+        refersTo: 'file',
+        search: jest
+          .fn()
+          .mockResolvedValue([
+            hitIn('f1', 'ferry.mp3'),
+            hitIn('lib1', 'statement.pdf'),
+          ]),
+      });
+      const events = await t.run(
+        new AbortController().signal,
+        'Who is the captain?',
+      );
+      expect(usedFiles(events)).toContain('ferry.mp3');
+      expect(usedFiles(events)).not.toContain('statement.pdf');
+    });
+
+    it('searches the library as before for a new question', async () => {
+      const t = setup({
+        attached: [ferry],
+        docs: [lib],
+        past: general,
+        refersTo: 'new_question',
+        search: jest
+          .fn()
+          .mockResolvedValue([
+            hitIn('f1', 'ferry.mp3'),
+            hitIn('lib1', 'statement.pdf'),
+          ]),
+      });
+      const events = await t.run(
+        new AbortController().signal,
+        'Who leads Project Pelican?',
+      );
+      expect(usedFiles(events)).toContain('statement.pdf');
+    });
+
+    it('ignores the referent outside a loose follow-up (the last answer used a file)', async () => {
+      const t = setup({
+        attached: [ferry],
+        docs: [lib],
+        past: [
+          msg('user', 'What is this recording about?', [], sent),
+          fileAnswer,
+        ],
+        refersTo: 'previous_answer',
+      });
+      const events = await t.run(
+        new AbortController().signal,
+        'Can you explain that more simply?',
+      );
+      expect(t.chunkService.searchChunks).toHaveBeenCalled();
+      expect(events.find((e) => e.event === 'retrieval')!.data.route).toBe(
+        'content',
+      );
     });
 
     it('keeps the pick when the message points at a file', async () => {

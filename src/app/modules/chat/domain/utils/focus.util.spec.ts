@@ -122,10 +122,23 @@ describe('parseCondensed', () => {
       fileId: null,
       correction: null,
       fact: null,
+      refersTo: 'new_question',
     });
     expect(
       parseCondensed('{"file":"handbook.md"}', 'latest message', files),
     ).toMatchObject({ query: 'latest message', fileId: 'd1' });
+  });
+
+  it('reads what the message refers to; unknown or missing is a new question', () => {
+    const r = (v: string) =>
+      parseCondensed(`{"query":"q","refers_to":"${v}"}`, 'x', files).refersTo;
+    expect(r('previous_answer')).toBe('previous_answer');
+    expect(r('file')).toBe('file');
+    expect(r('new_question')).toBe('new_question');
+    expect(r('the answer')).toBe('new_question');
+    expect(parseCondensed('{"query":"q"}', 'x', files).refersTo).toBe(
+      'new_question',
+    );
   });
 
   it('reads a correction and a stated fact', () => {
@@ -243,4 +256,27 @@ describe('pointsAtFile', () => {
     'And what about Australia?',
     'tell me more',
   ])('is false for "%s"', (t) => expect(pointsAtFile(t)).toBe(false));
+});
+
+describe('pointsAtFile with the chat file names', () => {
+  const names = [
+    'qa-cinderpine-lease.pdf',
+    'qa-cafe-receipt.jpg',
+    'Harbour Lights - The Wavecrest.md',
+  ];
+  it.each([
+    'Back to the lease: are dogs allowed?',
+    'what was on the receipt',
+    'tell me about Harbour Lights',
+    'the leases',
+  ])('is true for "%s"', (t) => expect(pointsAtFile(t, names)).toBe(true));
+  it.each([
+    'Can you explain that a bit more simply?',
+    'Who is the tenant?',
+    'What is a quokka?',
+  ])('is false for "%s"', (t) => expect(pointsAtFile(t, names)).toBe(false));
+  it('ignores the extension and short words', () => {
+    expect(pointsAtFile('is it a pdf', names)).toBe(true); // "pdf" is a file word
+    expect(pointsAtFile('the jpg one', ['a.jpg'])).toBe(false);
+  });
 });
