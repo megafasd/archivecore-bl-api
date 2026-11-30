@@ -6,8 +6,8 @@ const root = resolve(import.meta.dirname, '..');
 if (!existsSync(join(root, 'src', 'app', 'common-proto', 'messages')) || !existsSync(join(root, 'src', 'app', 'common-proto', 'proto'))) {
   console.error(
     'src/app/common-proto is missing: the gRPC contracts are a git submodule. Run\n' +
-      '  git -c protocol.file.allow=always submodule update --init\n' +
-      '(the flag is needed while the submodule URL is a local path).',
+      '  git submodule update --init\n' +
+      '(cloned from a local folder instead of GitHub? add -c protocol.file.allow=always after git).',
   );
   process.exit(1);
 }
