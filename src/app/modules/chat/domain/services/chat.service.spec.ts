@@ -241,6 +241,8 @@ describe('ChatService.answer', () => {
       chunkService,
       reranker,
       prompt: () => streamed.at(-1)!.content,
+      /** Every message sent to the model: system, history, question. */
+      sent: () => streamed,
     };
   };
 
@@ -797,6 +799,94 @@ describe('ChatService.answer', () => {
       });
       await t.run();
       expect(citedOf(t)).toEqual(['Codename HERON-42 for the launch']);
+    });
+  });
+
+  describe('history in the prompt', () => {
+    const turn = (role: string, content: string) => ({
+      id: `${role}-${content}`,
+      conversationId: CONV,
+      role,
+      content,
+      citationsJson: '[]',
+      attachmentsJson: '[]',
+    });
+    const past = [
+      turn('user', 'What is in my recipe?'),
+      turn('assistant', 'A stew with juniper salt.'),
+      turn('user', 'What is 15% of 80?'),
+      turn('assistant', '12.'),
+    ];
+    const none = () => jest.fn().mockResolvedValue([]);
+
+    it('a new general question that no file answers gets only the last turn pair', async () => {
+      const t = setup({ past, search: none() });
+      await t.run(new AbortController().signal, 'What wine pairs with lamb?');
+      const sent = t.sent().map((m) => m.content);
+      expect(sent).toHaveLength(4); // system, last pair, question
+      expect(sent.join(' ')).not.toContain('juniper');
+      expect(sent.join(' ')).toContain('15% of 80');
+    });
+
+    it('keeps the whole chat when the router says it follows the last answer', async () => {
+      const t = setup({ past, search: none(), refersTo: 'previous_answer' });
+      await t.run(new AbortController().signal, 'Why?');
+      expect(
+        t
+          .sent()
+          .map((m) => m.content)
+          .join(' '),
+      ).toContain('juniper');
+    });
+
+    it('keeps the whole chat when a file answers it', async () => {
+      const t = setup({ past });
+      await t.run(new AbortController().signal, 'What wine pairs with lamb?');
+      expect(
+        t
+          .sent()
+          .map((m) => m.content)
+          .join(' '),
+      ).toContain('juniper');
+    });
+
+    it('answers a question about the chat from the chat, listing the earlier messages', async () => {
+      const t = setup({ past });
+      const events = await t.run(
+        new AbortController().signal,
+        'What was the first thing I asked you?',
+      );
+      expect(t.chunkService.searchChunks).not.toHaveBeenCalled();
+      expect(events.find((e) => e.event === 'retrieval')!.data.route).toBe(
+        'general',
+      );
+      const sent = t.sent().map((m) => m.content);
+      expect(sent.join(' ')).toContain('juniper');
+      expect(t.prompt()).toContain(
+        '1. What is in my recipe?\n2. What is 15% of 80?',
+      );
+      expect(t.prompt()).not.toContain(NO_CONTEXT_NOTE);
+    });
+
+    it('a question about a file in the chat is not a question about the chat', async () => {
+      const t = setup({
+        past,
+        attached: [
+          {
+            id: 'r1',
+            filename: 'stew-recipe.md',
+            scope: 'conversation',
+            status: 'ready',
+            modality: 'text',
+            chunkCount: 1,
+          },
+        ],
+      });
+      await t.run(
+        new AbortController().signal,
+        'What did you say about the recipe?',
+      );
+      expect(t.chunkService.searchChunks).toHaveBeenCalled();
     });
   });
 

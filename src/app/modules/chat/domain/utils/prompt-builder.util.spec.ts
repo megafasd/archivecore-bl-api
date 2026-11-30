@@ -3,6 +3,7 @@ import {
   attachImages,
   buildPrompt,
   ContextHit,
+  conversationNote,
   formatMs,
   HistoryTurn,
   INVENTORY_HEADING,
@@ -438,5 +439,48 @@ describe('formatMs', () => {
     expect(formatMs(0)).toBe('0:00');
     expect(formatMs(65_000)).toBe('1:05');
     expect(formatMs(3_726_000)).toBe('1:02:06');
+  });
+});
+
+describe('conversationNote', () => {
+  it('lists the earlier messages in order', () => {
+    const note = conversationNote([
+      'What is 12 times 12?',
+      'Who painted the Mona Lisa?',
+    ]);
+    expect(note).toContain('about this chat itself');
+    expect(note).toContain(
+      '1. What is 12 times 12?\n2. Who painted the Mona Lisa?',
+    );
+  });
+
+  it('keeps the first 10 and the last 20 of a long chat, in their numbers', () => {
+    const qs = Array.from({ length: 40 }, (_, i) => `q${i + 1}`);
+    const note = conversationNote(qs);
+    expect(note).toContain('1. q1\n');
+    expect(note).toContain('10. q10\n…\n21. q21');
+    expect(note).toContain('40. q40');
+    expect(note).not.toContain('15. q15');
+  });
+
+  it('says so on the first message', () => {
+    expect(conversationNote([])).toContain(
+      'This is the first message of the chat.',
+    );
+  });
+
+  it('replaces the "nothing shared is relevant" note in the prompt', () => {
+    const p = buildPrompt({
+      system: 'S',
+      history: [],
+      hits: [],
+      question: 'What was the first thing I asked?',
+      chatQuestions: ['hi'],
+      budgetTokens: 4000,
+      count: countTokens,
+    });
+    const last = p.messages.at(-1)!.content;
+    expect(last).toContain('1. hi');
+    expect(last).not.toContain(NO_CONTEXT_NOTE);
   });
 });

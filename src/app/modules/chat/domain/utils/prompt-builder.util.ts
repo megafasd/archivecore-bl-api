@@ -68,6 +68,13 @@ export interface PromptInput {
    * chunks passed the relevance gate; used only when no excerpt goes in.
    */
   mentions?: Mention[];
+  /**
+   * The question is about this chat itself ("what was the first thing I
+   * asked?"): the user's earlier messages, in order. Replaces the "nothing
+   * shared is relevant" note, which the model echoed as "I couldn't find it
+   * in your files".
+   */
+  chatQuestions?: string[];
   count: (text: string) => number;
 }
 
@@ -134,6 +141,33 @@ function contextBlock(hits: NumberedHit[]): string {
         `${hitHeader(h, h.n, h.showNote, h.imageIndex)}\n${h.content.replace('Transcript: low confidence', 'Accuracy: low confidence')}`,
     )
     .join('\n\n');
+}
+
+/** Earlier messages listed in a question about the chat, at most (the first and the latest). */
+export const CHAT_QUESTIONS_FIRST = 10;
+export const CHAT_QUESTIONS_LAST = 20;
+
+/**
+ * A question about the chat itself. The earlier messages are listed in order
+ * so a small model need not count turns: asked "what was the first thing I
+ * asked?", qwen3.5:4b named the second question 2/10 times without the list,
+ * 0/10 with it (harness/history.mjs, 2026-11-30).
+ */
+export function conversationNote(questions: string[]): string {
+  const short = (q: string) => q.replace(/\s+/g, ' ').trim().slice(0, 200);
+  const numbered = questions.map((q, i) => `${i + 1}. ${short(q)}`);
+  const listed =
+    numbered.length > CHAT_QUESTIONS_FIRST + CHAT_QUESTIONS_LAST
+      ? [
+          ...numbered.slice(0, CHAT_QUESTIONS_FIRST),
+          '…',
+          ...numbered.slice(-CHAT_QUESTIONS_LAST),
+        ]
+      : numbered;
+  const list = listed.length
+    ? ` The user's earlier messages in this chat, in order:\n${listed.join('\n')}`
+    : ' This is the first message of the chat.';
+  return `(This question is about this chat itself: answer from the messages above, without citation numbers.${list})`;
 }
 
 /** Small models copy the [n] habit even with no excerpts; say so explicitly. */
@@ -227,13 +261,18 @@ function userMessage(
   instructions: string[] = [],
   inventory?: InventoryItem[],
   mentions: Mention[] = [],
+  chatQuestions?: string[],
 ): string {
   const lead = instructions.map((l) => `${l}\n`).join('');
   if (inventory) {
     return `${lead}${question}\n\n${inventoryBlock(inventory)}\n\n${INVENTORY_NOTE}`;
   }
   if (hits.length === 0) {
-    const note = mentions.length ? mentionNote(mentions) : NO_CONTEXT_NOTE;
+    const note = chatQuestions
+      ? conversationNote(chatQuestions)
+      : mentions.length
+        ? mentionNote(mentions)
+        : NO_CONTEXT_NOTE;
     return `${lead}${question}\n\n${note}`;
   }
   // Fenced, so the model can tell the user's material (which may contain text
@@ -357,6 +396,7 @@ export function buildPrompt(input: PromptInput): BuiltPrompt {
       input.instructions,
       input.inventory,
       input.mentions,
+      input.chatQuestions,
     ),
   };
   const messages: ChatMessage[] = [

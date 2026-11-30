@@ -33,3 +33,20 @@ const WHICH_KIND =
 export function asksWhichKind(text: string): boolean {
   return WHICH_KIND.test(text);
 }
+
+/**
+ * A question about this chat itself: what was asked or said in it ("what was
+ * the first thing I asked you?", "what did you say about the rent?", "recap
+ * our conversation"). Answered from the chat, never by a search. The caller
+ * also checks that the message does not point at a file ("what did we
+ * discuss in the standup recording?" is about the file).
+ */
+const ABOUT_CHAT = [
+  /\b(what|which)\b.{0,30}\b(did|have)\s+(i|you|we)\s+(just\s+)?(ask|asked|say|said|tell|told|write|wrote|mention|mentioned|talk|talked|discuss|discussed)\b/i,
+  /\b(first|last|previous|earlier)\s+(thing|question|message)s?\b.{0,30}\b(i|you)\b/i,
+  /\b(summari[sz]e|recap)\b.{0,25}\b(this|our|the)\s+(chat|conversation)\b/i,
+];
+
+export function asksAboutChat(text: string): boolean {
+  return ABOUT_CHAT.some((re) => re.test(text));
+}

@@ -1,5 +1,5 @@
 import type { Condensed } from './focus.util';
-import { asksWhichKind, resolveRoute } from './route.util';
+import { asksAboutChat, asksWhichKind, resolveRoute } from './route.util';
 
 const condensed = (over: Partial<Condensed> = {}): Condensed => ({
   route: 'content',
@@ -69,4 +69,23 @@ describe('asksWhichKind', () => {
     'which is better, tea or coffee?',
     'Which planet is the largest?',
   ])('is false for "%s"', (t) => expect(asksWhichKind(t)).toBe(false));
+});
+
+describe('asksAboutChat', () => {
+  it.each([
+    'What was the first thing I asked you in this chat?',
+    'What did you say about the rent?',
+    'what did I ask earlier',
+    'Can you recap our conversation?',
+    'Summarize this chat',
+    'What was the last question I asked?',
+  ])('is true for "%s"', (t) => expect(asksAboutChat(t)).toBe(true));
+
+  it.each([
+    'What did the captain say?',
+    'What is the first thing to check in a lease?',
+    'Who leads Project Pelican?',
+    'Can you explain that more simply?',
+    'What have you got on the budget?',
+  ])('is false for "%s"', (t) => expect(asksAboutChat(t)).toBe(false));
 });

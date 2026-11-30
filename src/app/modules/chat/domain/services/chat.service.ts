@@ -61,7 +61,11 @@ import {
   mentionedFiles,
   selectRelevant,
 } from '../utils/relevance.util';
-import { asksWhichKind, resolveRoute } from '../utils/route.util';
+import {
+  asksAboutChat,
+  asksWhichKind,
+  resolveRoute,
+} from '../utils/route.util';
 import { namedItems } from '../utils/named-items.util';
 import { applyCorrection, isConfident } from '../utils/apply-correction.util';
 import {
@@ -200,6 +204,9 @@ export class ChatService extends IChatService {
     );
     const routeMs = Date.now() - routedAt;
     const typedNames = namedItems(text, searchable);
+    const chatFileNames = searchable
+      .filter((d) => d.scope === 'conversation')
+      .map((d) => d.filename);
     // Nothing sent, named or described in the message, and the last answer
     // used no files: a file the router picks (or names in its rewrite) is not
     // forced into the prompt. It can still come in through the search, like
@@ -208,12 +215,7 @@ export class ChatService extends IChatService {
       afterGeneral &&
       attachments.length === 0 &&
       typedNames.length === 0 &&
-      !pointsAtFile(
-        text,
-        searchable
-          .filter((d) => d.scope === 'conversation')
-          .map((d) => d.filename),
-      );
+      !pointsAtFile(text, chatFileNames);
     // In a loose follow-up the router's referent decides the rest:
     //   previous_answer ("explain that more simply"): about the general answer
     //     itself, so it is answered as general, with no retrieval;
@@ -271,9 +273,23 @@ export class ChatService extends IChatService {
     //      "general" decision was tried and rejected: greetings and haiku requests
     //      clear the cutoff against song lyrics, so the router is the better judge.)
     // "Which file was the video?" is about the kind of item: the list answers it.
-    const route: Route = asksWhichKind(text) ? 'inventory' : routed;
+    // "What was the first thing I asked?" is about this chat: the chat answers it.
+    const aboutChat =
+      asksAboutChat(text) &&
+      attachments.length === 0 &&
+      typedNames.length === 0 &&
+      !pointsAtFile(text, chatFileNames);
+    const route: Route = aboutChat
+      ? 'general'
+      : asksWhichKind(text)
+        ? 'inventory'
+        : routed;
     if (route !== routed)
-      this.logger.log('asks which item is of a kind: answered from the list');
+      this.logger.log(
+        aboutChat
+          ? 'asks about this chat: answered from the chat'
+          : 'asks which item is of a kind: answered from the list',
+      );
     let hits: SearchHit[] = [];
     let focusHits: SearchHit[] = [];
     let rerank: Map<string, number> | null = null;
@@ -399,13 +415,33 @@ export class ChatService extends IChatService {
         `no excerpts; files mention ${mentions.map((m) => `${m.terms.join(', ')}: ${m.filename}`).join('; ')}`,
       );
 
+    // A new general question that no file answers gets only the last
+    // question and answer: earlier turns bled into such answers ("wine for
+    // lamb" brought up the user's stew recipe 3/10 times; 0/10 with the last
+    // pair, which still carries "and 20% of 80?"; harness/history.mjs).
+    const freshGeneral =
+      !aboutChat &&
+      contextHits.length === 0 &&
+      !inventory &&
+      routerOut.refersTo === 'new_question' &&
+      !condensed.correction &&
+      !condensed.fact &&
+      attachments.length === 0 &&
+      typedNames.length === 0 &&
+      !pointsAtFile(text, chatFileNames);
+    if (freshGeneral && history.length > 2)
+      this.logger.log('new general question: only the last turn pair sent');
+
     const prompt = await this.withPictures({
       instructions: [
         ...unreadableInstructions(unreadable),
         ...correctionInstructions(condensed),
       ],
       system: systemPrompt(personality),
-      history,
+      history: freshGeneral ? history.slice(-2) : history,
+      chatQuestions: aboutChat
+        ? past.filter((m) => m.role === 'user').map((m) => m.content)
+        : undefined,
       hits: contextHits,
       question: text,
       inventory,
