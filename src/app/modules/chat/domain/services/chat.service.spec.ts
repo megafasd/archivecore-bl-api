@@ -120,6 +120,8 @@ describe('ChatService.answer', () => {
       refersTo?: string;
       /** The answer the model streams (default "Hello [1]"). */
       answerText?: string;
+      /** The file-by-file check's reply, given its prompt (default: no). */
+      fileCheck?: (prompt: string) => { answers: boolean; quote: string };
       /** P(yes) the two familiarity probes return, in call order (default: none). */
       familiarity?: number[];
     } = {},
@@ -139,6 +141,12 @@ describe('ChatService.answer', () => {
       }),
     };
     const chunkService = {
+      listChunks: jest.fn().mockResolvedValue([
+        {
+          content:
+            'Project Lanternfish has a budget of 4.6 million dollars, led by Captain Imogen Reyes.',
+        },
+      ]),
       listOverrides: jest.fn().mockResolvedValue([
         {
           id: 'o1',
@@ -165,27 +173,37 @@ describe('ChatService.answer', () => {
         Promise.resolve(
           messages[0].content.startsWith('Suggest')
             ? JSON.stringify({ suggestions: over.suggestions ?? [] })
-            : JSON.stringify({
-                route: over.route ?? 'content',
-                corrects_file: false,
-                wrong: '',
-                right: '',
-                fact: '',
-                query: 'q',
-                file: over.routerFile ?? 'none',
-                refers_to: over.refersTo ?? 'new_question',
-              }),
+            : messages[0].content.startsWith('You check one file')
+              ? JSON.stringify(
+                  over.fileCheck?.(messages[1].content) ?? {
+                    answers: false,
+                    quote: '',
+                  },
+                )
+              : JSON.stringify({
+                  route: over.route ?? 'content',
+                  corrects_file: false,
+                  wrong: '',
+                  right: '',
+                  fact: '',
+                  query: 'q',
+                  file: over.routerFile ?? 'none',
+                  refers_to: over.refersTo ?? 'new_question',
+                }),
         ),
       ),
       embedQuery: jest.fn().mockResolvedValue([0.1, 0.2]),
       firstTokenCandidates: jest.fn((prompt: string) => {
-        const p = over.familiarity?.[prompt.startsWith('Is this') ? 0 : 1];
+        const aware = prompt.startsWith('A file');
+        const p =
+          over.familiarity?.[aware ? 2 : prompt.startsWith('Is this') ? 0 : 1];
+        const [yes, no] = aware ? ['B', 'A'] : ['Yes', 'No'];
         return Promise.resolve(
           p === undefined
             ? []
             : [
-                { token: 'Yes', logprob: Math.log(p) },
-                { token: 'No', logprob: Math.log(1 - p) },
+                { token: yes, logprob: Math.log(p) },
+                { token: no, logprob: Math.log(1 - p) },
               ],
         );
       }),
@@ -358,7 +376,7 @@ describe('ChatService.answer', () => {
       new AbortController().signal,
       'Tell me about the Heron bird.',
     );
-    expect(t.ollama.firstTokenCandidates).toHaveBeenCalledTimes(2);
+    expect(t.ollama.firstTokenCandidates).toHaveBeenCalledTimes(3);
     expect(events.find((e) => e.event === 'retrieval')!.data.mentions).toEqual(
       [],
     );
@@ -388,6 +406,37 @@ describe('ChatService.answer', () => {
         'general',
       );
       expect(t.chunkService.searchChunks).not.toHaveBeenCalled();
+    });
+
+    it('with the file in view, answers a general question about the word as general', async () => {
+      const lantern = {
+        ...quokka,
+        id: 'l1',
+        filename: 'lanternfish-briefing.mp4',
+      };
+      const t = setup({ attached: [lantern], familiarity: [0.85, 0.46, 0.93] });
+      const events = await t.run(
+        new AbortController().signal,
+        'What do real lanternfish eat?',
+      );
+      expect(t.chunkService.listChunks).toHaveBeenCalledWith('l1');
+      expect(events.find((e) => e.event === 'retrieval')!.data.route).toBe(
+        'general',
+      );
+    });
+
+    it('with the file in view, stays on the file for a question about it', async () => {
+      const lantern = {
+        ...quokka,
+        id: 'l1',
+        filename: 'lanternfish-briefing.mp4',
+      };
+      const t = setup({ attached: [lantern], familiarity: [0.16, 0.21, 0.66] });
+      await t.run(
+        new AbortController().signal,
+        'What is the lanternfish project deadline?',
+      );
+      expect(t.chunkService.searchChunks).toHaveBeenCalled();
     });
 
     it('stays on the file when a probe is unsure', async () => {
@@ -985,7 +1034,11 @@ describe('ChatService.answer', () => {
     };
     const hitIn = (doc: string, filename: string) => ({
       ...chunkHit(`${doc}-1`, `Captain in ${filename}`, 0.9),
-      chunk: { ...chunkHit('', '', 0).chunk, id: `${doc}-1`, documentId: doc },
+      chunk: {
+        ...chunkHit('', `Captain in ${filename}`, 0).chunk,
+        id: `${doc}-1`,
+        documentId: doc,
+      },
       filename,
     });
     const search = () =>
@@ -1019,7 +1072,29 @@ describe('ChatService.answer', () => {
         .data.hits.filter((h) => h.n !== null)
         .map((h) => h.filename);
       expect(used).not.toContain('orchid.mp4');
-      expect(t.prompt()).toContain('name every one that answers the question');
+      expect(t.prompt()).toContain('name every file marked yes');
+    });
+
+    it('checks each file on its own and passes on only grounded findings', async () => {
+      const t = setup({
+        attached: [att('a', 'a.mp3'), att('b', 'b.mp3'), att('c', 'c.mp3')],
+        docs: [lib],
+        search: search(),
+        fileCheck: (prompt) =>
+          prompt.includes('File: a.mp3')
+            ? { answers: true, quote: 'Captain in a.mp3' }
+            : prompt.includes('File: b.mp3')
+              ? { answers: true, quote: 'Captain Drizzle steers' }
+              : { answers: false, quote: '' },
+      });
+      await t.run(
+        new AbortController().signal,
+        'Which of them mentions a captain?',
+      );
+      expect(t.prompt()).toContain('- a.mp3: yes ("Captain in a.mp3")');
+      // An invented quote does not count.
+      expect(t.prompt()).toContain('- b.mp3: no');
+      expect(t.prompt()).toContain('- c.mp3: no');
     });
 
     it('is an ordinary question when the chat has only one file', async () => {

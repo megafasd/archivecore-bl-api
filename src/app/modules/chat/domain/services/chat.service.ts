@@ -52,8 +52,20 @@ import {
   withPictures,
 } from '../utils/prompt-builder.util';
 import { cleanAnswer } from '../utils/answer-cleanup.util';
+import { spellingVariant } from '../utils/spelling-variant.util';
 import {
+  FILE_CHECK_SCHEMA,
+  FILE_CHECK_SYSTEM,
+  fileCheckPrompt,
+  FileFinding,
+  findingsInstruction,
+  parseFileCheck,
+} from '../utils/file-check.util';
+import {
+  bShare,
   ENCYCLOPEDIA_PROBE,
+  FILE_AWARE_MAX_CHARS,
+  FILE_AWARE_PROBE,
   GENERAL_ONLY_PROBE,
   isGeneralKnowledge,
   yesShare,
@@ -103,6 +115,9 @@ import {
 
 /** Suggestions are a nicety: never wait longer than this for them (model call + duplicate check). */
 const SUGGESTIONS_TIMEOUT_MS = 5000;
+
+/** Separates the excerpts of one file in a file-by-file check. */
+const PARAGRAPH = String.fromCharCode(10, 10);
 
 /** Marks, for the router, a last answer that used none of the user's files. */
 const GENERAL_ANSWER_MARK = '(general knowledge, no files used)';
@@ -321,7 +336,15 @@ export class ChatService extends IChatService {
     const generalByName =
       nameOnly &&
       routed !== 'inventory' &&
-      (await this.isGeneralKnowledge(text));
+      (await this.isGeneralKnowledge(
+        text,
+        await this.firstChunkText(
+          searchable.find(
+            (d) =>
+              d.scope === 'conversation' && pointsAtFile(text, [d.filename]),
+          )?.id,
+        ),
+      ));
     const route: Route =
       aboutChat || generalByName
         ? 'general'
@@ -408,7 +431,7 @@ export class ChatService extends IChatService {
         ...merged.relevant.map((h) => h.chunk!.documentId),
       ]),
     ].slice(0, MAX_CORRECTION_FILES);
-    const proposal = await this.proposeCorrection(
+    let proposal = await this.proposeCorrection(
       conversationId,
       condensed,
       cited,
@@ -416,6 +439,34 @@ export class ChatService extends IChatService {
       correctionDocIds,
       sentFiles,
     );
+    // The user types a name a used recording splits differently
+    // ("Bramblecove" / "Bramble Cove"): offered as a question, never applied
+    // on its own (its edits are not confident), and the answer is unchanged.
+    if (!proposal && !condensed.correction && !condensed.fact) {
+      const variant = spellingVariant(
+        text,
+        merged.relevant.map((h) => h.chunk!.content),
+      );
+      const offered = variant
+        ? await this.proposeCorrection(
+            conversationId,
+            { ...condensed, correction: variant },
+            cited,
+            focusFileIds,
+            correctionDocIds,
+            sentFiles,
+          )
+        : null;
+      if (offered?.edits.length) {
+        proposal = {
+          ...offered,
+          edits: offered.edits.map((e) => ({ ...e, confident: false })),
+        };
+        this.logger.log(
+          `spelling: "${variant!.wrong}" offered as "${variant!.right}" (${offered.edits.length} edit(s))`,
+        );
+      }
+    }
     if (condensed.correction || condensed.fact)
       this.logger.log(
         `correction ${JSON.stringify(condensed.correction)} fact ${JSON.stringify(condensed.fact)}: ` +
@@ -458,7 +509,14 @@ export class ChatService extends IChatService {
         : [];
     // "What is a quokka?" with "Quokka Kitchen" in a file: if the model is
     // confident the question is general knowledge, it is answered as such.
-    if (mentions.length && (await this.isGeneralKnowledge(text))) {
+    if (
+      mentions.length &&
+      (await this.isGeneralKnowledge(
+        text,
+        merged.all.find((h) => h.filename === mentions[0].filename)?.chunk
+          ?.content,
+      ))
+    ) {
       this.logger.log(
         `no excerpts; files mention ${mentions.map((m) => m.terms.join(', ')).join('; ')}, but the question is general knowledge`,
       );
@@ -486,12 +544,22 @@ export class ChatService extends IChatService {
     if (freshGeneral && history.length > 2)
       this.logger.log('new general question: only the last turn pair sent');
 
+    // "Which of them ...?": each of this chat's files is checked on its own,
+    // then the answer is written from the findings (file-check.util).
+    const findings =
+      acrossFiles && route === 'content'
+        ? await this.checkEachFile(text, contextHits, chatFileIds, signal)
+        : [];
     const prompt = await this.withPictures({
       instructions: [
         ...unreadableInstructions(unreadable),
         ...correctionInstructions(condensed),
         ...(acrossFiles && route === 'content'
-          ? [ACROSS_FILES_INSTRUCTION]
+          ? [
+              findings.length
+                ? findingsInstruction(findings)
+                : ACROSS_FILES_INSTRUCTION,
+            ]
           : []),
       ],
       system: systemPrompt(personality),
@@ -783,15 +851,85 @@ export class ChatService extends IChatService {
     }
   }
 
-  /** Both familiarity probes (familiarity.util); any failure counts as no. */
-  private async isGeneralKnowledge(question: string): Promise<boolean> {
+  /**
+   * One short structured call per file of this chat, on that file's excerpts
+   * only. A file with no excerpt in the prompt is not checked. Any failure
+   * leaves the findings empty, and the plain instruction is used instead.
+   */
+  private async checkEachFile(
+    question: string,
+    hits: ContextHit[],
+    fileIds: string[],
+    signal: AbortSignal,
+  ): Promise<FileFinding[]> {
+    const byFile = fileIds
+      .map((id) => hits.filter((h) => h.documentId === id))
+      .filter((hs) => hs.length > 0);
     try {
-      const [encyclopedia, generalOnly] = await Promise.all(
-        [ENCYCLOPEDIA_PROBE(question), GENERAL_ONLY_PROBE(question)].map(
-          async (p) => yesShare(await this.ollama.firstTokenCandidates(p)),
-        ),
+      const findings: FileFinding[] = [];
+      // One at a time: the GPU runs one generation anyway.
+      for (const hs of byFile) {
+        if (signal.aborted) break;
+        const fileText = hs.map((h) => h.content).join(PARAGRAPH);
+        const reply = await this.ollama.complete(
+          [
+            { role: 'system', content: FILE_CHECK_SYSTEM },
+            {
+              role: 'user',
+              content: fileCheckPrompt(question, hs[0].filename, fileText),
+            },
+          ],
+          { maxTokens: 120, temperature: 0, format: FILE_CHECK_SCHEMA },
+        );
+        findings.push(parseFileCheck(reply, hs[0].filename, fileText));
+      }
+      this.logger.log(
+        `checked ${findings.length} file(s) one by one: ${findings.filter((f) => f.answers).length} answer`,
       );
-      return isGeneralKnowledge(encyclopedia, generalOnly);
+      return findings;
+    } catch (e) {
+      this.logger.warn(`file-by-file check failed: ${(e as Error).message}`);
+      return [];
+    }
+  }
+
+  /** A file's first chunk, for the file-aware probe; undefined if unreadable. */
+  private async firstChunkText(
+    documentId: string | undefined,
+  ): Promise<string | undefined> {
+    if (!documentId) return undefined;
+    try {
+      return (await this.chunkService.listChunks(documentId))[0]?.content;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * The familiarity probes (familiarity.util), with the file's text for the
+   * file-aware one when there is some; any failure counts as no.
+   */
+  private async isGeneralKnowledge(
+    question: string,
+    fileText?: string,
+  ): Promise<boolean> {
+    try {
+      const share = async (prompt: string, read: typeof yesShare) =>
+        read(await this.ollama.firstTokenCandidates(prompt));
+      const [encyclopedia, generalOnly, fileAware] = await Promise.all([
+        share(ENCYCLOPEDIA_PROBE(question), yesShare),
+        share(GENERAL_ONLY_PROBE(question), yesShare),
+        fileText
+          ? share(
+              FILE_AWARE_PROBE(
+                fileText.slice(0, FILE_AWARE_MAX_CHARS),
+                question,
+              ),
+              bShare,
+            )
+          : Promise.resolve(NaN),
+      ]);
+      return isGeneralKnowledge(encyclopedia, generalOnly, fileAware);
     } catch (e) {
       this.logger.warn(`familiarity probe failed: ${(e as Error).message}`);
       return false;
