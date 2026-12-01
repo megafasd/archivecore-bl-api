@@ -131,7 +131,7 @@ Closing the HTTP request aborts generation.
 
 ## Run locally
 
-The service layer, Redis, Ollama and Whisper must be running (see `../infra`). Audio and video ingestion needs `ffmpeg` on the PATH; the Docker image includes it.
+The service layer, Redis, Ollama and Whisper must be running (see `../archivecore-infra`). Audio and video ingestion needs `ffmpeg` on the PATH; the Docker image includes it.
 
 ```
 git submodule update --init      # the contracts; not needed if you cloned with --recurse-submodules

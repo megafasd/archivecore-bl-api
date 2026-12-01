@@ -1,7 +1,7 @@
 /**
  * Domain events on the Redis bus. conversation.deleted and document.deleted are
  * published by the service layer; their shapes mirror
- * ../service-layer/src/app/common/constants/event.constants.ts and must stay in sync.
+ * ../archivecore-sl-service/src/app/common/constants/event.constants.ts and must stay in sync.
  */
 export const EVENTS = {
   conversationDeleted: 'conversation.deleted',
