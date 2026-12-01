@@ -1,8 +1,8 @@
-# rag-bl-api (business layer)
+# Archive Core: business layer (archivecore-bl-api)
 
-Part of a six-repo project (business-layer, service-layer, frontend, infra, rag-db-schema, common-proto) cloned side by side in one folder; see [Get the code](https://github.com/megafasd/infra#2-get-the-code).
+Part of **Archive Core**, a six-repo project (archivecore-bl-api, archivecore-sl-service, archivecore-web, archivecore-infra, archivecore-db-schema, archivecore-common-proto) cloned side by side in one folder; see [Get the code](https://github.com/megafasd/archivecore-infra#2-get-the-code).
 
-The orchestration layer of the RAG chatbot: one NestJS app. It never touches a database; all data goes to the service layer over gRPC. The structure and naming follow a reference business-layer layout (`reference-bl-api`).
+The orchestration layer of Archive Core: one NestJS app. It never touches a database; all data goes to the service layer over gRPC. The structure and naming follow a reference business-layer layout (`reference-bl-api`).
 
 ```
 Flutter web ──HTTP/SSE──▶ business-layer ──gRPC──▶ service-layer ──▶ Postgres (pgvector)
@@ -147,4 +147,4 @@ node scripts/ask.mjs "question" ...
 
 To build the Docker image: `docker build .`
 
-The contracts live in [`common-proto`](https://github.com/megafasd/common-proto), a git submodule at `src/app/common-proto/`; this repo runs no protoc. To change one, edit and tag it in `common-proto` (see its README). Then bump the submodule here: `cd src/app/common-proto && git fetch && git checkout <tag>`, and commit the new pointer.
+The contracts live in [`common-proto`](https://github.com/megafasd/archivecore-common-proto), a git submodule at `src/app/common-proto/`; this repo runs no protoc. To change one, edit and tag it in `common-proto` (see its README). Then bump the submodule here: `cd src/app/common-proto && git fetch && git checkout <tag>`, and commit the new pointer.

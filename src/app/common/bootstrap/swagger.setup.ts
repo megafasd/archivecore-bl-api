@@ -10,7 +10,7 @@ export function setupSwagger(app: INestApplication, config: AppConfig) {
     new DocumentBuilder()
       .setTitle(config.appName)
       .setDescription(
-        'Business layer of the RAG chatbot: uploads, ingestion progress, chat with citations.',
+        'Business layer of Archive Core: uploads, ingestion progress, chat with citations.',
       )
       .setVersion('1')
       .build(),

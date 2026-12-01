@@ -95,7 +95,7 @@ const flag = (v: string | undefined, fallback: boolean) =>
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   return {
-    appName: env.APP_NAME ?? 'rag-bl-api',
+    appName: env.APP_NAME ?? 'archivecore-bl-api',
     port: num(env.PORT, 3000),
     apiPrefix: (env.API_PREFIX ?? 'rag').replace(/^\/+|\/+$/g, ''),
     corsOrigin: env.CORS_ORIGIN ?? '*',

@@ -1,7 +1,7 @@
 {
-  "name": "rag-bl-api",
+  "name": "archivecore-bl-api",
   "version": "0.0.1",
-  "description": "Business layer of the RAG chatbot: REST + SSE for the browser, the RAG chat loop and media ingestion; calls the service layer over gRPC.",
+  "description": "Business layer of Archive Core: REST + SSE for the browser, the RAG chat loop and media ingestion; calls the service layer over gRPC.",
   "author": "",
   "private": true,
   "license": "UNLICENSED",
